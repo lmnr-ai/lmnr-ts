@@ -6,13 +6,26 @@ import { envHttpPort, resolveBaseUrl } from "../../auth/resolve";
 import type { GlobalOpts } from "../../auth/with-client";
 import { missingEnv } from "../../errors";
 import { findEnvKey } from "../../utils/env-file";
+import { initializeLogger } from "../../utils/logger";
 import {
   findTemplateVars,
   type RunOverrides,
   type TemplateVars,
-} from "./suites";
+} from "./datasets";
+import type { EvalDescription } from "./eval-py";
+
+const logger = initializeLogger();
 
 export const API_KEY_VAR = "LMNR_PROJECT_API_KEY";
+const RYSTIC_TOKEN = "RYSTIC_TOKEN";
+/** A Rystic mirror's service `kind` in describe (lmnr's `display_name`). */
+const RYSTIC_KIND = "Rystic";
+
+/**
+ * What a secret variable reads as in a Laminar Agent sandbox; its outbound
+ * proxy fills in the headers that carry it.
+ */
+export const SANDBOX_PROXY_PLACEHOLDER = "injected-by-laminar-sandbox-proxy";
 
 /**
  * Turn repeatable `--env` flags into an env map. `KEY=VALUE` is taken as-is; a
@@ -49,6 +62,43 @@ export const parseEnvFlags = (
 };
 
 /**
+ * The `--env` values with `RYSTIC_TOKEN` handled. A Rystic mirror pulls its
+ * twin with the user's own Rystic key on local runs, so when a selected
+ * eval.py dataset has one, `RYSTIC_TOKEN` is resolved like `--env
+ * RYSTIC_TOKEN` (shell, then `.env.local`, `.env`) unless `--env` already
+ * set it, and is missing → `missing_env` before anything is built. Remote
+ * runs never send it: Laminar gives each trial its own token, which a user
+ * value would replace, so `--env RYSTIC_TOKEN` is dropped with a warning.
+ */
+export const withRysticToken = async (
+  explicitEnv: Record<string, string>,
+  runners: Record<string, EvalDescription>,
+  remote: boolean,
+): Promise<Record<string, string>> => {
+  if (remote) {
+    if (!(RYSTIC_TOKEN in explicitEnv)) return explicitEnv;
+    logger.warn(
+      `Not sending --env ${RYSTIC_TOKEN}: remote runs do not need a Rystic token.`,
+    );
+    const { [RYSTIC_TOKEN]: _dropped, ...rest } = explicitEnv;
+    return rest;
+  }
+  const usesRystic = Object.values(runners).some((r) =>
+    r.services.some((s) => s.kind === RYSTIC_KIND),
+  );
+  if (!usesRystic || RYSTIC_TOKEN in explicitEnv) return explicitEnv;
+  const found = await findEnvKey(process.cwd(), RYSTIC_TOKEN);
+  if (!found) {
+    throw missingEnv(
+      "Rystic mirrors need Rystic access in local (not `--remote`) runs. " +
+        `Set ${RYSTIC_TOKEN} to your Rystic API key (in your shell, ` +
+        ".env.local or .env).",
+    );
+  }
+  return { ...explicitEnv, [RYSTIC_TOKEN]: found.value };
+};
+
+/**
  * Values for `${VAR}` placeholders: the process env first, then `.env.local` /
  * `.env` in `cwd`. Only referenced names are read, never whole files.
  */
@@ -67,18 +117,21 @@ export const resolveTemplateEnv = async (
 };
 
 /**
- * The run's env: values for every `${VAR}` the suites reference, plus the
+ * The run's env: values for every `${VAR}` the datasets reference, plus the
  * `--env` values (which win). Fails when a required one is unset.
  */
 export const resolveRunEnv = async (
   evalsDir: string,
-  suites: string[],
+  datasets: string[],
   overrides: RunOverrides,
   explicitEnv: Record<string, string>,
 ): Promise<Record<string, string>> => {
   const vars: TemplateVars = { required: new Set(), optional: new Set() };
-  for (const suite of suites) {
-    const found = await findTemplateVars(path.join(evalsDir, suite), overrides);
+  for (const dataset of datasets) {
+    const found = await findTemplateVars(
+      path.join(evalsDir, dataset),
+      overrides,
+    );
     for (const name of found.required) vars.required.add(name);
     for (const name of found.optional) vars.optional.add(name);
   }
@@ -86,7 +139,7 @@ export const resolveRunEnv = async (
   const stillMissing = missing.filter((name) => !(name in explicitEnv));
   if (stillMissing.length > 0) {
     throw missingEnv(
-      `The suites reference unset variables: ${stillMissing.join(", ")}. ` +
+      `The datasets reference unset variables: ${stillMissing.join(", ")}. ` +
         "Export them, add them to .env, or pass --env KEY=VALUE.",
     );
   }

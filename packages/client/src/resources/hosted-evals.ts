@@ -11,7 +11,18 @@ export interface StartHostedEvalRunOptions {
    * as JSON; the server passes it through without reading it.
    */
   spec: object;
+  /**
+   * Variables set on the orchestrator's env, each sent in an
+   * `x-lmnr-env-<name>` header instead of the body, so an outbound proxy (a
+   * Laminar Agent sandbox's) can put in a value the caller only holds as a
+   * placeholder.
+   */
+  secretEnv?: Record<string, string>;
 }
+
+/** `x-lmnr-env-<name>`, lowercase with `-` for `_` (nginx drops underscores). */
+const secretEnvHeader = (name: string) =>
+  `x-lmnr-env-${name.toLowerCase().replace(/_/g, "-")}`;
 
 /** One line of a remote run's log, numbered from 0 by the run's orchestrator. */
 export interface HostedEvalRunLogLine {
@@ -44,7 +55,7 @@ export interface HostedEvalSandboxStatus {
  * - Remote runs: `upload` the `.tar.gz` of the evals folder and `uploadIndex`
  *   its file index, then `startRun` to orchestrate it in a Laminar sandbox. Results land in the project as
  *   regular evaluations. The orchestrator sends its output with
- *   `appendRunLogs` and each suite's Harbor job output with `uploadJob` /
+ *   `appendRunLogs` and each dataset's Harbor job output with `uploadJob` /
  *   `uploadJobIndex`; `getRunLogs` follows the run until it exits.
  */
 export class HostedEvalsResource extends BaseResource {
@@ -103,8 +114,8 @@ export class HostedEvalsResource extends BaseResource {
   }
 
   /**
-   * Upload a `.tar.gz` of the `evals/` folder's contents (suites at the archive
-   * root). Sent as the raw request body; the server caps it at 1 GiB.
+   * Upload a `.tar.gz` of the `evals/` folder's contents (dataset folders at
+   * the archive root). Sent as the raw request body; the server caps it at 1 GiB.
    */
   public async upload(archive: Uint8Array): Promise<{ uploadId: string }> {
     const response = await fetch(this.url("/uploads"), {
@@ -135,16 +146,16 @@ export class HostedEvalsResource extends BaseResource {
   }
 
   /**
-   * Upload a remote run's Harbor job output for one suite (its trial dirs as
+   * Upload a remote run's Harbor job output for one dataset (its trial dirs as
    * a `.tar.gz`, packed like {@link upload}'s archive), for Laminar's trial log
    * view. Called from the run's orchestrator; the server caps it at 256 MiB.
    */
   public async uploadJob(
     uploadId: string,
-    suite: string,
+    dataset: string,
     archive: Uint8Array,
   ): Promise<void> {
-    const response = await fetch(this.jobUrl(uploadId, suite, ""), {
+    const response = await fetch(this.jobUrl(uploadId, dataset, ""), {
       method: "PUT",
       headers: { ...this.headers(), "Content-Type": "application/gzip" },
       body: archive as Uint8Array<ArrayBuffer>,
@@ -157,10 +168,10 @@ export class HostedEvalsResource extends BaseResource {
   /** The index of an archive sent with {@link uploadJob}; upload it after the archive. */
   public async uploadJobIndex(
     uploadId: string,
-    suite: string,
+    dataset: string,
     index: object,
   ): Promise<void> {
-    const response = await fetch(this.jobUrl(uploadId, suite, "/index"), {
+    const response = await fetch(this.jobUrl(uploadId, dataset, "/index"), {
       method: "PUT",
       headers: this.headers(),
       body: JSON.stringify(index),
@@ -229,13 +240,22 @@ export class HostedEvalsResource extends BaseResource {
   }
 
   /** Start a remote run. Returns once its orchestrator sandbox has started. */
-  public async startRun(
-    options: StartHostedEvalRunOptions,
-  ): Promise<{ sandboxId: string }> {
+  public async startRun({
+    secretEnv = {},
+    ...options
+  }: StartHostedEvalRunOptions): Promise<{ sandboxId: string }> {
+    const names = Object.keys(secretEnv);
     const response = await fetch(this.url("/runs"), {
       method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify(options),
+      headers: {
+        ...this.headers(),
+        ...Object.fromEntries(
+          names.map((name) => [secretEnvHeader(name), secretEnv[name]]),
+        ),
+      },
+      body: JSON.stringify(
+        names.length > 0 ? { ...options, secretEnv: names } : options,
+      ),
     });
     if (!response.ok) {
       await this.handleErrorMessage(response);
@@ -247,8 +267,9 @@ export class HostedEvalsResource extends BaseResource {
     return `${this.baseHttpUrl}${this.apiPrefix}/hosted-evals${path}`;
   }
 
-  private jobUrl(uploadId: string, suite: string, suffix: string): string {
-    const query = new URLSearchParams({ suite });
+  private jobUrl(uploadId: string, dataset: string, suffix: string): string {
+    // The API's query parameter keeps its old name.
+    const query = new URLSearchParams({ suite: dataset });
     return this.url(`/uploads/${uploadId}/jobs${suffix}?${query}`);
   }
 }

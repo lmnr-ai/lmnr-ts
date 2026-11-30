@@ -14,11 +14,20 @@ import { gunzipSync } from "node:zlib";
 import { InvalidArgumentError } from "commander";
 import { unpackTar } from "modern-tar";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-
+import {
+  buildJobConfig,
+  discoverDatasets,
+  findTaskTomls,
+  findTemplateVars,
+  globToRegExp,
+  LAMINAR_ENVIRONMENT_IMPORT_PATH,
+} from "./datasets";
 import { guardedDockerfile } from "./docker";
 import { laminarBaseUrl, parseEnvFlags, resolveTemplateEnv } from "./env";
+import { type EvalDescription, setEvalDescription } from "./eval-py";
 import { HARBOR_VERSION, harborArgs, LMNR_PYTHON_VERSION } from "./harbor";
 import {
+  dockerfileForHash,
   dockerfileKey,
   ensureRemoteImages,
   findTaskImages,
@@ -26,18 +35,35 @@ import {
   loadImageDefs,
   localImageDefs,
 } from "./images";
-import { assertRemotePassed, parsePositiveInt } from "./index";
-import { packEvalsDir } from "./pack";
 import {
-  buildJobConfig,
-  discoverSuites,
-  findTaskTomls,
-  findTemplateVars,
-  globToRegExp,
-  LAMINAR_ENVIRONMENT_IMPORT_PATH,
-} from "./suites";
+  assertRemotePassed,
+  handleEvalRun,
+  parseGroupName,
+  parsePositiveInt,
+} from "./index";
+import { packEvalsDir } from "./pack";
 
 let root: string;
+
+const EVAL_DESCRIPTION: EvalDescription = {
+  version: 1,
+  runner: "AEval",
+  images: {},
+  default_image: "",
+  model: null,
+  env: {},
+  secrets: [],
+  new_task_toml: {},
+  grade_with_test_sh: false,
+  warnings: [],
+  modules: [],
+  artifacts: [],
+  services: [],
+  classes: [],
+  mocks: [],
+  mock_dependencies: [],
+  laminar_layer: { python: "3.13", lmnr: "lmnr==0.9.3", build_contexts: {} },
+};
 
 const write = async (rel: string, content = "x") => {
   const file = path.join(root, rel);
@@ -58,14 +84,14 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-void describe("discoverSuites / packEvalsDir", () => {
-  void it("finds suites and packs the folder's contents at the archive root", async () => {
+void describe("discoverDatasets / packEvalsDir", () => {
+  void it("finds datasets and packs the folder's contents at the archive root", async () => {
     await write("hello/harbor.yaml", "agents: []");
     await write("hello/tasks/hello-world/task.toml");
     await write("other/harbor.yaml");
     await write("lmnr.yaml");
 
-    expect(await discoverSuites(root)).toEqual(["hello", "other"]);
+    expect(await discoverDatasets(root)).toEqual(["hello", "other"]);
     const { archive, fileCount } = await packEvalsDir(root);
     expect(fileCount).toBe(4);
     const names = (await filesOf(archive)).map((e) => e.header.name).sort();
@@ -77,7 +103,7 @@ void describe("discoverSuites / packEvalsDir", () => {
     ]);
   });
 
-  void it("never uploads env files, VCS data, deps, caches or job output", async () => {
+  void it("never uploads env files, .git, deps, caches or job output", async () => {
     await write("hello/harbor.yaml");
     await write(".env", "SECRET=1");
     await write("hello/.env.local", "SECRET=1");
@@ -167,14 +193,14 @@ void describe("discoverSuites / packEvalsDir", () => {
     expect(modes["hello/harbor.yaml"]).toBe(0o644);
   });
 
-  void it("rejects a folder without suites at its root", async () => {
+  void it("rejects a folder without datasets at its root", async () => {
     await write("evals/hello/harbor.yaml");
-    await expect(discoverSuites(root)).rejects.toMatchObject({
+    await expect(discoverDatasets(root)).rejects.toMatchObject({
       code: "invalid_evals_dir",
       exitCode: 16,
     });
     await expect(
-      discoverSuites(path.join(root, "missing")),
+      discoverDatasets(path.join(root, "missing")),
     ).rejects.toMatchObject({ code: "invalid_evals_dir" });
   });
 });
@@ -196,7 +222,7 @@ void describe("buildJobConfig", () => {
     expect(base.environment.type).toBe("docker");
   });
 
-  void it("leaves local runs on the suite's environment", () => {
+  void it("leaves local runs on the dataset's environment", () => {
     expect(buildJobConfig(base, {}, false).environment).toEqual(
       base.environment,
     );
@@ -291,25 +317,30 @@ void describe("template env", () => {
 });
 
 void describe("images", () => {
-  void it("reads lmnr.yaml images relative to the evals folder", async () => {
+  void it("reads a dataset's harbor.yaml images relative to its folder", async () => {
     await write(
-      "evals/lmnr.yaml",
-      "images:\n  app-evals:\n    dockerfile: image/Dockerfile\n    context: ..\n  plain:\n    dockerfile: plain/Dockerfile\n",
+      "evals/ds/harbor.yaml",
+      "images:\n  app-evals:\n    dockerfile: image/Dockerfile\n    context: ../..\n  plain:\n    dockerfile: plain/Dockerfile\n",
     );
-    const defs = await loadImageDefs(path.join(root, "evals"));
+    const defs = await loadImageDefs(path.join(root, "evals/ds"));
     expect(defs).toEqual([
       {
         name: "app-evals",
-        dockerfile: path.join(root, "evals/image/Dockerfile"),
+        dockerfile: path.join(root, "evals/ds/image/Dockerfile"),
         context: root,
       },
       {
         name: "plain",
-        dockerfile: path.join(root, "evals/plain/Dockerfile"),
-        context: path.join(root, "evals/plain"),
+        dockerfile: path.join(root, "evals/ds/plain/Dockerfile"),
+        context: path.join(root, "evals/ds/plain"),
       },
     ]);
-    expect(await loadImageDefs(root)).toEqual([]);
+    await write("evals/none/harbor.yaml", "datasets: []\n");
+    expect(await loadImageDefs(path.join(root, "evals/none"))).toEqual([]);
+    // lmnr-cli's key: Harbor never sees it.
+    expect(
+      buildJobConfig({ images: { a: {} }, n_attempts: 1 }, {}, false),
+    ).toEqual({ n_attempts: 1 });
   });
 
   void it("guards a build with the image's ignore rules plus .git and env files", async () => {
@@ -445,20 +476,21 @@ void describe("images", () => {
     expect(found.images).toEqual(["python:3.12-slim"]);
   });
 
-  void it("builds referenced lmnr.yaml and per-task images, pulls the rest, each once", async () => {
-    await write(
-      "evals/lmnr.yaml",
-      "images:\n  app-evals:\n    dockerfile: image/Dockerfile\n" +
-        "  unused:\n    dockerfile: unused/Dockerfile\n",
-    );
-    for (const suite of ["a", "b"]) {
-      await write(`evals/${suite}/harbor.yaml`, "datasets:\n  - path: tasks\n");
+  void it("builds referenced harbor.yaml and per-task images, pulls the rest, each once", async () => {
+    // Both datasets point at one shared Dockerfile: it is built once.
+    for (const dataset of ["a", "b"]) {
       await write(
-        `evals/${suite}/tasks/shared/task.toml`,
+        `evals/${dataset}/harbor.yaml`,
+        "images:\n  app-evals:\n    dockerfile: ../image/Dockerfile\n" +
+          "  unused:\n    dockerfile: unused/Dockerfile\n" +
+          "datasets:\n  - path: tasks\n",
+      );
+      await write(
+        `evals/${dataset}/tasks/shared/task.toml`,
         '[environment]\ndocker_image = "app-evals"\n',
       );
       await write(
-        `evals/${suite}/tasks/public/task.toml`,
+        `evals/${dataset}/tasks/public/task.toml`,
         '[environment]\ndocker_image = "python:3.12-slim"\n',
       );
     }
@@ -482,22 +514,60 @@ void describe("images", () => {
       {},
       pusher,
     );
-    // `unused` is in lmnr.yaml but no task references it: never built.
+    // `unused` is in harbor.yaml but no task references it: never built.
     expect(calls.sort()).toEqual([
       `build a/tasks/own/environment ${path.join("evals", "a", "tasks", "own", "environment")}`,
       `build app-evals ${path.join("evals", "image")}`,
       "pull python:3.12-slim",
     ]);
+    const images = {
+      "app-evals": "sha256:app-evals",
+      "python:3.12-slim": "sha256:python:3.12-slim",
+    };
     expect(pushed).toEqual({
-      images: {
-        "app-evals": "sha256:app-evals",
-        "python:3.12-slim": "sha256:python:3.12-slim",
-      },
+      images: { a: images, b: images },
       dockerfiles: {
         a: { "tasks/own/environment": "sha256:a/tasks/own/environment" },
         b: {},
       },
     });
+  });
+
+  void it("builds each dataset's own definition of an image name", async () => {
+    for (const dataset of ["a", "b"]) {
+      await write(
+        `evals/${dataset}/harbor.yaml`,
+        "images:\n  app-evals:\n    dockerfile: Dockerfile\n" +
+          "datasets:\n  - path: tasks\n",
+      );
+      await write(
+        `evals/${dataset}/tasks/t/task.toml`,
+        '[environment]\ndocker_image = "app-evals"\n',
+      );
+    }
+    const evals = path.join(root, "evals");
+    const pushed = await ensureRemoteImages(
+      evals,
+      ["a", "b"],
+      {},
+      {
+        build: async (def) => `sha256:${path.relative(root, def.context)}`,
+        pull: async (ref) => `sha256:${ref}`,
+      },
+    );
+    expect(pushed.images).toEqual({
+      a: { "app-evals": `sha256:${path.join("evals", "a")}` },
+      b: { "app-evals": `sha256:${path.join("evals", "b")}` },
+    });
+
+    // Local builds are tagged by name: one run can't have both.
+    await expect(localImageDefs(evals, ["a", "b"], {})).rejects.toMatchObject({
+      code: "invalid_evals_dir",
+      message: expect.stringMatching(/defined differently/),
+    });
+    expect(
+      (await localImageDefs(evals, ["b"], {})).map((b) => b.def.context),
+    ).toEqual([path.join(evals, "b")]);
   });
 
   void it("follows linked task dirs and matches them by their target's name", async () => {
@@ -520,9 +590,9 @@ void describe("images", () => {
       path.join(root, "missing"),
       path.join(root, "s/tasks/dangling"),
     );
-    const suite = path.join(root, "s");
+    const dataset = path.join(root, "s");
     const dirs = async (tasks?: string[]) =>
-      (await findTaskTomls(suite, { tasks })).map((f) =>
+      (await findTaskTomls(dataset, { tasks })).map((f) =>
         path.basename(path.dirname(f)),
       );
 
@@ -553,9 +623,9 @@ void describe("images", () => {
     await write("s/tasks/notes/README.md");
     await write("s/unreferenced/task.toml", "");
     await write("shared/extra/task.toml", "");
-    const suite = path.join(root, "s");
+    const dataset = path.join(root, "s");
     const rel = async (overrides: object) =>
-      (await findTaskTomls(suite, overrides)).map((f) =>
+      (await findTaskTomls(dataset, overrides)).map((f) =>
         path.relative(root, path.dirname(f)).split(path.sep).join("/"),
       );
 
@@ -577,11 +647,11 @@ void describe("images", () => {
 
   void it("builds and pushes only the images of the tasks --task selects", async () => {
     await write(
-      "evals/lmnr.yaml",
+      "evals/s/harbor.yaml",
       "images:\n  app-evals:\n    dockerfile: image/Dockerfile\n" +
-        "  other:\n    dockerfile: other/Dockerfile\n",
+        "  other:\n    dockerfile: other/Dockerfile\n" +
+        "datasets:\n  - path: tasks\n",
     );
-    await write("evals/s/harbor.yaml", "datasets:\n  - path: tasks\n");
     await write(
       "evals/s/tasks/app/task.toml",
       '[environment]\ndocker_image = "app-evals"\n',
@@ -610,14 +680,171 @@ void describe("images", () => {
     );
     expect(built).toEqual(["app-evals"]);
     expect(pushed).toEqual({
-      images: { "app-evals": "sha256:app-evals" },
+      images: { s: { "app-evals": "sha256:app-evals" } },
       dockerfiles: { s: {} },
     });
 
     const local = await localImageDefs(evals, ["s"], { tasks: ["app"] });
-    expect(local.map((def) => def.name)).toEqual(["app-evals"]);
+    expect(local.map((b) => b.tags)).toEqual([["app-evals"]]);
     const all = await localImageDefs(evals, ["s"], {});
-    expect(all.map((def) => def.name).sort()).toEqual(["app-evals", "other"]);
+    expect(all.flatMap((b) => b.tags).sort()).toEqual(["app-evals", "other"]);
+  });
+
+  void it("hashes a generated Dockerfile without its comments", () => {
+    const text = [
+      "# syntax=docker/dockerfile:1",
+      "# Generated by lmnr.evals.",
+      "FROM python:3.13-slim",
+      "  # _shared/support.py:12 (SupportRunner)",
+      "RUN <<'EOF'",
+      "#!/usr/bin/env python3",
+      "# a script comment is content",
+      "EOF",
+      "COPY <<-END /etc/app.conf",
+      "\t# a written file's comment too",
+      "\tEND",
+      "# after the heredocs, comments go again",
+      "RUN true",
+    ].join("\n");
+    expect(dockerfileForHash(text)).toBe(
+      [
+        "# syntax=docker/dockerfile:1",
+        "FROM python:3.13-slim",
+        "RUN <<'EOF'",
+        "#!/usr/bin/env python3",
+        "# a script comment is content",
+        "EOF",
+        "COPY <<-END /etc/app.conf",
+        "\t# a written file's comment too",
+        "\tEND",
+        "RUN true",
+      ].join("\n"),
+    );
+    // A directive after a comment is a comment, as in BuildKit.
+    expect(dockerfileForHash("# hi\n# syntax=x\nFROM a")).toBe("FROM a");
+  });
+
+  void it("builds and pushes a generated definition once for every name using it", async () => {
+    const evals = path.join(root, "evals");
+    const generated = (origin: string, steps: string[] = []) => ({
+      kind: "generated" as const,
+      dockerfile_text: [
+        "# Generated by lmnr.evals.",
+        `# ${origin}`,
+        "FROM python:3.13-slim",
+        ...steps,
+        "WORKDIR /app",
+        "",
+      ].join("\n"),
+      context: path.join(evals, "_shared"),
+      steps: [],
+    });
+    const datasets: Record<string, EvalDescription["images"]> = {
+      // Same definition, declared from different places: one build.
+      a: { app: generated("a/agent/eval.py:3 (AEval)") },
+      b: {
+        app: generated("b/agent/eval.py:9 (BEval)"),
+        "app-copy": generated("b/agent/eval.py:10 (BEval)"),
+      },
+      // One step more: its own build.
+      c: { other: generated("c/agent/eval.py:3", ["RUN apt-get update"]) },
+    };
+    for (const [dataset, images] of Object.entries(datasets)) {
+      await write(`evals/${dataset}/agent/eval.py`, "");
+      for (const name of Object.keys(images)) {
+        await write(
+          `evals/${dataset}/tasks/${name}/task.toml`,
+          `[environment]\ndocker_image = "${name}"\n`,
+        );
+      }
+      setEvalDescription(path.join(evals, dataset), {
+        ...EVAL_DESCRIPTION,
+        images,
+        default_image: Object.keys(images)[0],
+      });
+    }
+    const built: ImageDef[] = [];
+    const pushed = await ensureRemoteImages(
+      evals,
+      ["a", "b", "c"],
+      {},
+      {
+        build: async (def) => {
+          built.push(def);
+          return `sha256:${def.name}`;
+        },
+        pull: async (ref) => `sha256:${ref}`,
+      },
+    );
+    expect(built.map((def) => def.name)).toEqual(["app", "other"]);
+    expect(pushed.images).toEqual({
+      a: { app: "sha256:app" },
+      b: { app: "sha256:app", "app-copy": "sha256:app" },
+      c: { other: "sha256:other" },
+    });
+    // Built from a content-addressed file holding describe's text.
+    expect(built[0]).toMatchObject({
+      context: path.join(evals, "_shared"),
+      generated: true,
+      dockerfile: expect.stringMatching(
+        /lmnr-generated[/\\][0-9a-f]{64}[/\\]Dockerfile$/,
+      ),
+    });
+    expect(await readFile(built[0].dockerfile, "utf8")).toMatch(
+      /^# Generated by lmnr.evals.\n# (a|b)\/agent/,
+    );
+    expect(built[1].dockerfile).not.toBe(built[0].dockerfile);
+
+    // Locally: one build, tagged with each name.
+    const local = await localImageDefs(evals, ["a", "b", "c"], {});
+    expect(local.map((b) => b.tags)).toEqual([["app", "app-copy"], ["other"]]);
+
+    // One name defined differently by two datasets can't be tagged locally.
+    setEvalDescription(path.join(evals, "c"), {
+      ...EVAL_DESCRIPTION,
+      images: { app: generated("c", ["RUN apt-get update"]) },
+      default_image: "app",
+    });
+    await write(
+      "evals/c/tasks/other/task.toml",
+      '[environment]\ndocker_image = "app"\n',
+    );
+    await expect(localImageDefs(evals, ["a", "c"], {})).rejects.toMatchObject({
+      code: "invalid_evals_dir",
+      message: expect.stringMatching(
+        /Image app is defined differently by a and c/,
+      ),
+    });
+  });
+
+  void it("builds a generated image with its base Dockerfile's ignore file", async () => {
+    await write("repo/.dockerignore", "context-rules/\n");
+    await write("repo/app.Dockerfile.dockerignore", "own-rules/\n");
+    await write("gen/Dockerfile", "FROM a\n");
+    const dir = await guardedDockerfile({
+      name: "app",
+      dockerfile: path.join(root, "gen/Dockerfile"),
+      context: path.join(root, "repo"),
+      ignoreFile: path.join(root, "repo/app.Dockerfile.dockerignore"),
+    });
+    try {
+      expect(
+        await readFile(path.join(dir, "Dockerfile.dockerignore"), "utf8"),
+      ).toMatch(/^own-rules\/\n# Added by lmnr-cli\n\.git\n/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+    await expect(
+      guardedDockerfile({
+        name: "app",
+        dockerfile: path.join(root, "gen/Dockerfile"),
+        context: path.join(root, "repo"),
+        ignoreFile: path.join(root, "repo/missing.dockerignore"),
+      }),
+    ).rejects.toMatchObject({
+      code: "invalid_evals_dir",
+      message: expect.stringMatching(/Ignore file not found/),
+    });
   });
 
   void it("keys per-task Dockerfiles with / on every OS", () => {
@@ -635,7 +862,8 @@ void describe("images", () => {
 });
 
 void describe("harborArgs", () => {
-  void it("runs the pinned Harbor with the Laminar plugin, grouped by suite", () => {
+  void it("runs the pinned Harbor with the Laminar plugin, grouped by dataset", () => {
+    expect(LMNR_PYTHON_VERSION).toBe("0.9.3");
     expect(harborArgs("/tmp/job.json", "support")).toEqual([
       "--python",
       "3.13",
@@ -653,9 +881,26 @@ void describe("harborArgs", () => {
       "--pk",
       "group_name=support",
     ]);
-    expect(harborArgs("/tmp/job.json", "s", "8001").slice(-2)).toEqual([
+    expect(
+      harborArgs("/tmp/job.json", "s", { grpcPort: "8001" }).slice(-2),
+    ).toEqual(["--pk", "grpc_port=8001"]);
+  });
+
+  void it("passes the dataset and its task hashes file when given", () => {
+    expect(
+      harborArgs("/tmp/job.json", "acme/support", {
+        dataset: {
+          name: "acme/support",
+          taskHashesFile: "/tmp/task-hashes.json",
+        },
+      }).slice(-6),
+    ).toEqual([
       "--pk",
-      "grpc_port=8001",
+      "group_name=acme/support",
+      "--pk",
+      "dataset=acme/support",
+      "--pk",
+      "task_hashes_file=/tmp/task-hashes.json",
     ]);
   });
 });
@@ -707,6 +952,21 @@ void describe("parsePositiveInt", () => {
   });
 });
 
+void describe("--group", () => {
+  void it("takes a non-empty name", () => {
+    expect(parseGroupName("  support v2 ")).toBe("support v2");
+    expect(() => parseGroupName("  ")).toThrow(InvalidArgumentError);
+  });
+
+  void it("needs a single dataset", async () => {
+    await write("a/harbor.yaml", "datasets:\n  - path: tasks\n");
+    await write("b/harbor.yaml", "datasets:\n  - path: tasks\n");
+    await expect(
+      handleEvalRun(undefined, { dir: root, group: "mine" }),
+    ).rejects.toThrow(/--group names one dataset's runs.*\(a, b\)/);
+  });
+});
+
 void describe("assertRemotePassed", () => {
   void it("maps how a remote run ended to the CLI's exit codes", () => {
     expect(() =>
@@ -715,6 +975,9 @@ void describe("assertRemotePassed", () => {
     expect(() => assertRemotePassed({ kind: "unsupported" })).not.toThrow();
     expect(() => assertRemotePassed({ kind: "exited", exitCode: 18 })).toThrow(
       expect.objectContaining({ code: "harbor_failed", exitCode: 18 }),
+    );
+    expect(() => assertRemotePassed({ kind: "exited", exitCode: 23 })).toThrow(
+      expect.objectContaining({ code: "trials_errored", exitCode: 23 }),
     );
     expect(() => assertRemotePassed({ kind: "exited", exitCode: 1 })).toThrow(
       expect.objectContaining({ code: "remote_run_failed", exitCode: 21 }),
