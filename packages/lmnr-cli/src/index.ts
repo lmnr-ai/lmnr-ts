@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { errorMessage } from "@lmnr-ai/types";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 
 import { version } from "../package.json";
 import {
@@ -34,10 +34,13 @@ import {
   parsePositiveInt,
 } from "./commands/eval";
 import {
+  DEFAULT_EVALS_DIR,
   handleDatasetPull,
   handleDatasetPush,
 } from "./commands/eval/dataset-command";
+import { handleEvalDescribe } from "./commands/eval/describe-command";
 import { handleEvalOrchestrate } from "./commands/eval/remote";
+import { handleEvalTaskNew } from "./commands/eval/task-command";
 import {
   handleLlmProfileCreate,
   handleLlmProfileDelete,
@@ -602,6 +605,13 @@ Examples:
 `,
     );
 
+  /** `--dir` of every eval command that reads the evals folder. */
+  const evalsDirOption = () =>
+    new Option(
+      "--dir <dir>",
+      "Evals folder (one <dataset>/harbor.yaml or <dataset>/agent/eval.py per dataset)",
+    ).default(DEFAULT_EVALS_DIR);
+
   const evalCmd = program
     .command("eval")
     .alias("evals")
@@ -627,11 +637,7 @@ Examples:
     .command("run")
     .description("Run the evals folder's Harbor datasets")
     .argument("[dataset]", "Dataset to run. Omitted → every dataset")
-    .option(
-      "--dir <dir>",
-      "Evals folder (one <dataset>/harbor.yaml per dataset)",
-      "evals",
-    )
+    .addOption(evalsDirOption())
     .option(
       "--remote",
       "Run in Laminar sandboxes instead of local Docker, printing the run's log until it ends",
@@ -651,7 +657,10 @@ Examples:
       "Concurrent trials. Omitted → harbor.yaml",
       parsePositiveInt,
     )
-    .option("--model <name>", "Agent model override. Omitted → harbor.yaml")
+    .option(
+      "--model <name>",
+      "Agent model override. Omitted → harbor.yaml, else the eval.py runner's model",
+    )
     .option(
       "--env <KEY[=VALUE]>",
       "Extra agent env var (repeatable). A bare KEY is read from your environment",
@@ -667,8 +676,8 @@ Examples:
       "after",
       `
 Runs \`harbor run\` (pinned Harbor + Laminar plugin, via uvx) for each dataset:
-a directory directly inside --dir holding a harbor.yaml (a Harbor JobConfig).
-Name one by its folder or its [dataset] name. Every trial is reported to
+a directory directly inside --dir holding a harbor.yaml (a Harbor JobConfig)
+or an agent/eval.py (see below). Name one by its folder or its [dataset] name. Every trial is reported to
 Laminar as an evaluation datapoint. Each run of a dataset is a new evaluation
 in its group: --group, else the dataset name (<folder>/tasks/dataset.toml),
 else the folder name. Runs in one group are charted together; --group needs a
@@ -684,13 +693,42 @@ Harbor does.
 
 Modes:
   (default)          Trials run on local Docker. Needs uv, Docker and
-                     LMNR_PROJECT_API_KEY (written to .env by \`lmnr-cli setup\`).
+                     LMNR_PROJECT_API_KEY (written to .env by \`lmnr-cli setup\`),
+                     which is checked against Laminar (LMNR_BASE_URL) before
+                     anything is built, so results can't silently go nowhere.
   --remote           Pushes the images, uploads the folder and starts the run
                      in a Laminar sandbox, then prints the run's log until it
                      ends. Only tasks Laminar doesn't have are uploaded (unpushed
                      edits); the run downloads the rest. Ctrl-C stops following;
                      the run goes on. Needs Docker and \`lmnr-cli login\` (or
                      LMNR_PROJECT_API_KEY).
+
+eval.py datasets: agent/eval.py holds one EvalRunner subclass (Python,
+\`from lmnr.evals import EvalRunner, Image, secret\`) with the image, the env,
+the secrets and the setup / run / collect / verify steps; no agent.py,
+verifier script or harbor.yaml is needed. eval.py and verify() run on this
+machine, not in the container: packages they import go in the evals folder's
+pyproject.toml ([project] dependencies), or in a \`# /// script\` block in
+eval.py; what the app needs goes in the image. lmnr-cli reads eval.py with
+uvx, runs it through lmnr's Harbor adapters, and resolves its \`secrets\` like
+\`\${VAR}\`s. Before a run (and a push) it writes the files Harbor needs that a
+task dir lacks: task.toml ([task] name = <dataset org>/<dir>, the default
+image, the runner's new_task_toml), instruction.md and a stub tests/test.sh.
+A task.toml that exists is only completed, never rewritten. A harbor.yaml
+next to eval.py may set job settings (concurrency, attempts, environment,
+datasets) and model sweeps (agents entries with only model_name), but not
+images, artifacts, agent import paths, names or env, or the verifier's import
+path / kwargs. Tasks start
+from the runner's images only: a task's own environment/Dockerfile, or a
+docker_image the runner doesn't declare, fails the run (declare a named image
+on the runner instead). Every runner image becomes a generated Dockerfile
+(lmnr adds its Laminar layer: Python and lmnr under /opt/lmnr); identical
+definitions build (and push) once, and each
+run keeps the Dockerfile it built (see \`lmnr-cli eval describe --help\`).
+Folders in the evals folder that aren't datasets (e.g.
+_shared/) hold Python modules every eval.py can import, such as a shared
+runner to subclass; relative paths resolve against the file that declares
+them.
 
 Images: tasks name their image with docker_image in task.toml. Images listed
 under images in harbor.yaml (lmnr-cli's key; Harbor ignores it) are built from
@@ -711,15 +749,30 @@ Secrets: \`\${VAR}\` placeholders in harbor.yaml and task.toml are filled from
 your environment or .env / .env.local; a missing one fails the run before it
 starts. For --remote they are sent with the run, never uploaded as files
 (.env*, .git, node_modules, virtualenvs, caches and jobs/ are never packed).
+Rystic mirrors pull their twin with your Rystic API key on local runs:
+RYSTIC_TOKEN is read like --env RYSTIC_TOKEN (shell, .env.local, .env) and
+passed to every agent; unset, the run fails before building (19). --remote
+never sends it (Laminar gives each trial its own token) and drops
+--env RYSTIC_TOKEN with a warning.
+
+Errored trials: a trial that raised and got no reward (not an agent timeout
+that was still graded) is errored. Each dataset with errored trials logs
+"N/M trials errored" with the first exception; --json lists every dataset's
+counts under trials. A dataset whose trials ALL errored fails the run (23)
+once every dataset has run.
 
 Exit codes:
   16  invalid_evals_dir / archive_too_large
   17  missing_tool (uv or Docker not installed)
   18  harbor_failed (a dataset's harbor run failed)
-  19  missing_env (an unset \`\${VAR}\` or LMNR_PROJECT_API_KEY)
+  19  missing_env (an unset \`\${VAR}\`, LMNR_PROJECT_API_KEY, or RYSTIC_TOKEN
+      for a Rystic mirror)
   20  docker_failed (a docker build, pull or save failed, or a wrong platform)
   21  remote_run_failed (a --remote run failed before its datasets ran, or
       its sandbox was lost)
+  23  trials_errored (every trial of a dataset errored, so nothing was graded)
+  24  laminar_key_rejected / laminar_unreachable (local runs: Laminar rejected
+      LMNR_PROJECT_API_KEY, or didn't answer at LMNR_BASE_URL)
 
 Examples:
   $ lmnr-cli eval run
@@ -727,6 +780,73 @@ Examples:
   $ lmnr-cli eval run --dir ./my-evals --remote --n-concurrent 20
   $ lmnr-cli eval run --remote --model anthropic/claude-sonnet-5-5
   $ lmnr-cli eval run support --group "support (prompt v2)"
+`,
+    );
+
+  evalCmd
+    .command("describe")
+    .description("Print each eval.py dataset's resolved runner")
+    .argument("[dataset]", "Dataset to describe. Omitted → every dataset")
+    .addOption(evalsDirOption())
+    .action(withLocalOpts(handleEvalDescribe))
+    .addHelpText(
+      "after",
+      `
+Reads each selected dataset's agent/eval.py the way \`eval run\` does first
+(same dataset selection, same uvx environment) and prints what the run would
+use: the runner class and the classes it inherits from, with their files;
+each image with every base, service and builder step and where it was
+declared, and where runs keep its generated Dockerfile (local:
+next to the job's config.json in Harbor's jobs dir; --remote: the run's
+files in Laminar, <dataset>/agent/.generated/); services (kind, version,
+source image, the env var names they set); mocks (key, type, handler, base
+URL env); mock_dependencies; the Laminar layer (Python and lmnr); secret and
+env names (never values); new_task_toml; grade_with_test_sh; warnings. Datasets with only a
+harbor.yaml are listed as such. Nothing is built or run.
+
+--json prints describe's JSON by dataset folder (null for a harbor.yaml
+dataset) on stdout.
+
+Exit codes:
+  16  invalid_evals_dir (unknown dataset, an eval.py that doesn't load)
+  17  missing_tool (uv not installed)
+
+Examples:
+  $ lmnr-cli eval describe
+  $ lmnr-cli eval describe support
+  $ lmnr-cli eval describe support --json
+`,
+    );
+
+  evalCmd
+    .command("task")
+    .description("Create tasks of eval.py datasets")
+    .command("new")
+    .description("Create a task dir with the files Harbor needs")
+    .argument("<dataset>", "Dataset: its folder or its [dataset] name")
+    .argument("<name>", "Task dir name: creates <dataset folder>/tasks/<name>")
+    .addOption(evalsDirOption())
+    .action(withLocalOpts(handleEvalTaskNew))
+    .addHelpText(
+      "after",
+      `
+For a dataset with an agent/eval.py (named like for \`eval run\`: its folder
+in --dir or its [dataset] name): creates <folder>/tasks/<name> if needed and
+writes the files it lacks: task.toml ([task] name = <org of [dataset] name,
+else the dataset folder>/<name>, the runner's default image and
+new_task_toml), instruction.md and a stub tests/test.sh. Then add the case's data: environment/ (what the app reads),
+tests/expected.json (the reference answer), tests/fixtures/ (data the agent
+must not see). \`eval run\` and \`eval dataset push\` write the same files for
+task dirs that lack them, so copying a data-only dir into tasks/ works too.
+
+Exit codes:
+  16  invalid_evals_dir (unknown dataset, no agent/eval.py, an eval.py that
+      doesn't load, an invalid name, a task image the runner doesn't declare)
+  17  missing_tool (uv not installed)
+
+Examples:
+  $ lmnr-cli eval task new support refund-double-charge
+  $ lmnr-cli eval task new acme/support refund-double-charge --dir ./my-evals
 `,
     );
 
@@ -741,7 +861,7 @@ Examples:
     .command("pull")
     .description("Download tasks/ to match dataset.toml")
     .argument("[datasets...]", "Datasets to pull. Omitted → every dataset")
-    .option("--dir <dir>", "Evals folder", "evals")
+    .addOption(evalsDirOption())
     .option(
       "--task <glob>",
       "Task name glob to pull ([task] name, with or without its org; repeatable). Omitted → every task",
@@ -800,7 +920,7 @@ Examples:
     .command("push")
     .description("Upload local task versions to Laminar and pin them")
     .argument("[datasets...]", "Datasets to push. Omitted → every dataset")
-    .option("--dir <dir>", "Evals folder", "evals")
+    .addOption(evalsDirOption())
     .option(
       "--task <glob>",
       "Task name glob to push (repeatable). Omitted → every task",
@@ -827,7 +947,9 @@ isn't its pin (an older or newer version: pull to match dataset.toml), and a
 task with no pin whose version Laminar has (dropped from dataset.toml: pull
 removes it). Pinned tasks with no dir here keep their pins. Every task needs
 its own [task] name in task.toml (org/name): copy a task, then rename it.
-Tasks with .env* files are refused.
+Tasks with .env* files are refused. For a dataset with an agent/eval.py,
+the files Harbor needs that a task dir lacks (task.toml, instruction.md,
+tests/test.sh) are written first, as \`eval run\` does; --dry-run lists them.
 
 Exit codes:
   16  invalid_evals_dir (no or bad dataset.toml, a task without its own

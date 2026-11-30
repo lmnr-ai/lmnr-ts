@@ -1,5 +1,5 @@
 import { writeFileSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -33,11 +33,21 @@ import {
   TASKS_DIR,
 } from "./datasets";
 import { imagePusher } from "./docker";
-import { API_KEY_VAR, harborEnv } from "./env";
+import { API_KEY_VAR, harborEnv, SANDBOX_PROXY_PLACEHOLDER } from "./env";
+import {
+  type EvalDescription,
+  logEvalWarnings,
+  setEvalDescription,
+} from "./eval-py";
 import { assertDatasetsPassed, type JobOutput, runDatasets } from "./harbor";
-import { ensureRemoteImages, type RemoteImages } from "./images";
-import { findJobDir, packJobDir } from "./jobs";
-import { packEvalsDir } from "./pack";
+import {
+  ensureRemoteImages,
+  GENERATED_UPLOAD_DIR,
+  generatedDockerfiles,
+  type RemoteImages,
+} from "./images";
+import { packJobDir } from "./jobs";
+import { fileEntry, type PackedFile, packEvalsDir } from "./pack";
 import { createRunLogShipper } from "./run-log";
 import { harborLogLine } from "./run-log-lines";
 
@@ -55,6 +65,13 @@ interface RunSpec extends RemoteImages, RemoteTasks {
   overrides: RunOverrides;
   /** Values for the datasets' `${VAR}` placeholders and `--env` flags. */
   env: Record<string, string>;
+  /**
+   * The described `agent/eval.py` of each eval.py dataset, so the
+   * orchestrator builds the same job configs without describing again.
+   */
+  runners?: Record<string, EvalDescription>;
+  /** `LMNR_EVAL_LMNR_SPEC` (development override), when set. */
+  lmnrSpec?: string;
 }
 
 /** How a remote run gets its tasks, by dataset folder. */
@@ -152,6 +169,42 @@ export const remoteExclude = (
   };
 };
 
+/**
+ * The generated Dockerfiles of the run's eval.py datasets (as describe printed
+ * them, comments included), written to a temp dir `dir` and packed as
+ * `<folder>/agent/.generated/<image>.Dockerfile`, so Laminar's Files view
+ * shows what was built. Not under tasks/, so no task hash changes. The caller
+ * removes `dir`.
+ */
+const stageGeneratedDockerfiles = async (
+  evalsDir: string,
+  datasets: string[],
+  overrides: RunOverrides,
+): Promise<{ dir: string; files: PackedFile[] }> => {
+  const dir = await mkdtemp(path.join(tmpdir(), "lmnr-generated-upload-"));
+  const files: PackedFile[] = [];
+  for (const folder of datasets) {
+    const dockerfiles = await generatedDockerfiles(
+      path.join(evalsDir, folder),
+      overrides,
+    );
+    for (const [name, text] of Object.entries(dockerfiles)) {
+      const source = path.join(dir, folder, name);
+      await mkdir(path.dirname(source), { recursive: true });
+      await writeFile(source, text);
+      files.push(
+        fileEntry(
+          source,
+          `${folder}/${GENERATED_UPLOAD_DIR}/${name}`,
+          Buffer.byteLength(text),
+          0o644,
+        ),
+      );
+    }
+  }
+  return { dir, files };
+};
+
 const formatMiB = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
 
 /**
@@ -165,17 +218,23 @@ export const startRemoteRun = async (
   overrides: RunOverrides,
   env: Record<string, string>,
   taskHashes?: Record<string, TaskHashFile>,
+  runners: Record<string, EvalDescription> = {},
 ): Promise<{ uploadId: string; sandboxId: string }> => {
   // The orchestrator gets its own short-lived key and URL from the server.
   const dropped = Object.keys(env).filter((k) => k.startsWith("LMNR_"));
-  const runEnv = Object.fromEntries(
-    Object.entries(env).filter(([k]) => !k.startsWith("LMNR_")),
-  );
+  const sent = Object.entries(env).filter(([k]) => !k.startsWith("LMNR_"));
   if (dropped.length > 0) {
     logger.warn(
       `Not sending ${dropped.join(", ")}: remote runs report with their own key.`,
     );
   }
+  // In a Laminar Agent sandbox, LLM keys are placeholders its outbound proxy
+  // replaces in headers: these go as headers, and the server sets them on the
+  // orchestrator's env, which Harbor inherits.
+  const isPlaceholder = ([, v]: [string, string]) =>
+    v === SANDBOX_PROXY_PLACEHOLDER;
+  const runEnv = Object.fromEntries(sent.filter((e) => !isPlaceholder(e)));
+  const secretEnv = Object.fromEntries(sent.filter(isPlaceholder));
 
   // Tasks Laminar has are downloaded by the run, not uploaded.
   const tasks = await remoteTaskVersions(
@@ -190,6 +249,11 @@ export const startRemoteRun = async (
     0,
   );
   // Pack first: a too-large folder fails before minutes of image pushes.
+  const generated = await stageGeneratedDockerfiles(
+    evalsDir,
+    datasets,
+    overrides,
+  );
   const { archive, index, fileCount, skippedSymlinks } = await packEvalsDir(
     evalsDir,
     process.platform,
@@ -199,7 +263,8 @@ export const startRemoteRun = async (
       overrides,
       tasks.downloads,
     ),
-  );
+    generated.files,
+  ).finally(() => rm(generated.dir, { recursive: true, force: true }));
   if (skippedSymlinks.length > 0) {
     logger.warn(
       `Skipped ${skippedSymlinks.length} symlink(s): ` +
@@ -239,17 +304,21 @@ export const startRemoteRun = async (
         `files: ${errorMessage(error)}`,
     );
   }
+  const lmnrSpec = process.env.LMNR_EVAL_LMNR_SPEC?.trim();
   const spec: RunSpec = {
     datasets,
     overrides,
     env: runEnv,
     ...images,
     ...tasks,
+    ...(Object.keys(runners).length > 0 ? { runners } : {}),
+    ...(lmnrSpec ? { lmnrSpec } : {}),
   };
   const { sandboxId } = await client.hostedEvals.startRun({
     uploadId,
     cliVersion: version,
     spec,
+    ...(Object.keys(secretEnv).length > 0 ? { secretEnv } : {}),
   });
   return { uploadId, sandboxId };
 };
@@ -294,8 +363,7 @@ const jobUploads = async (
   uploadId: string,
 ): Promise<JobOutput> => ({
   dir: await mkdtemp(path.join(tmpdir(), "lmnr-jobs-")),
-  onDatasetEnd: async (dataset, jobsDir) => {
-    const jobDir = await findJobDir(jobsDir);
+  onDatasetEnd: async (dataset, jobDir) => {
     if (!jobDir) return;
     try {
       const { archive, index, skipped } = await packJobDir(jobDir);
@@ -332,6 +400,17 @@ const jobUploads = async (
  */
 export const handleEvalOrchestrate = async (): Promise<void> => {
   const spec = readRunSpec();
+  const runners = Object.entries(spec.runners ?? {});
+  for (const [folder, description] of runners) {
+    setEvalDescription(path.join(process.cwd(), folder), description);
+  }
+  // Logged on every run, once the run's log takes the logger's lines.
+  const warnRunners = () => {
+    for (const [folder, description] of runners) {
+      logEvalWarnings(folder, description);
+    }
+  };
+  if (spec.lmnrSpec) process.env.LMNR_EVAL_LMNR_SPEC = spec.lmnrSpec;
   const env = await harborEnv(spec.env, {});
   const client = new LaminarClient({
     baseUrl: env.LMNR_BASE_URL,
@@ -344,6 +423,7 @@ export const handleEvalOrchestrate = async (): Promise<void> => {
       "LMNR_EVAL_UPLOAD_ID is not set; the run's log and trial logs won't " +
         "be uploaded.",
     );
+    warnRunners();
     await downloadTasks(client, cwd, spec.downloads);
     assertDatasetsPassed(
       await runDatasets(cwd, spec.datasets, spec.overrides, env, spec, {
@@ -362,8 +442,9 @@ export const handleEvalOrchestrate = async (): Promise<void> => {
   const unsubscribe = onStderr(shipper.writer().write);
   const links = new Set<string>();
   try {
+    warnRunners();
     await downloadTasks(client, cwd, spec.downloads);
-    const failed = await runDatasets(
+    const outcome = await runDatasets(
       cwd,
       spec.datasets,
       spec.overrides,
@@ -382,7 +463,7 @@ export const handleEvalOrchestrate = async (): Promise<void> => {
         taskHashes: spec.taskHashes,
       },
     );
-    assertDatasetsPassed(failed);
+    assertDatasetsPassed(outcome);
   } catch (error) {
     // The caller logs it and exits right away, before a flush could run.
     shipper.writer().write(`ERROR: ${errorMessage(error)}\n`);

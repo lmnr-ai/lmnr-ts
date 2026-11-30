@@ -28,6 +28,7 @@ Work inside a specific package with `pnpm --filter @lmnr-ai/lmnr ...` or `cd pac
 ## Releases (`.github/workflows/publish-to-npm.yml`)
 
 - A GitHub release triggers it. `cli-v<version>` tags publish `lmnr-cli`; any other tag (`<version>`) publishes types, client and lmnr. An optional `-post.N` suffix is stripped before the version check.
+- `lmnr-cli` depends on `@lmnr-ai/client` / `@lmnr-ai/types` as `workspace:*`, which pnpm publishes as their exact workspace version. So when a PR bumps both, release the SDK tag before `cli-v<version>`, or the published CLI pins a client that isn't on npm yet.
 - Each job checks out `github.repository` at `github.sha` with `persist-credentials: false` and fails unless the release tag points to that commit, the commit is on `main`, and the tag matches the package version (`packages/lmnr-cli` for the CLI, `packages/lmnr` for the SDK). So: bump versions on `main` first, then tag that commit.
 - The tag comes from `github.event.release.tag_name`, never `GITHUB_REF` / `github.ref`: those are intermittently empty on `release` events (actions/runner#2788, open since 2023). The provenance check's `--source-ref` is likewise built as `refs/tags/$RELEASE_TAG`.
 - After publishing, the job re-downloads each tarball and runs `gh attestation verify` on npm's SLSA provenance bundle (repo, commit, tag, signer workflow). `--digest-alg sha512` is required: npm attests sha512 digests, and without the flag the failure is an opaque `verifying with issuer "sigstore.dev"`. On success `gh` prints nothing when not on a TTY, so the step echoes its own success line.
@@ -37,6 +38,7 @@ Work inside a specific package with `pnpm --filter @lmnr-ai/lmnr ...` or `cd pac
 ## Coding Style
 
 - Prefer arrow functions: `const foo = async (...) => { ... }` over named `function foo()`.
+- Export a name only when another module (a test counts) imports it. Keep a file's helpers, constants and types unexported otherwise, so its exports read as its interface; drop an `export` once its last importer goes away.
 - Rely on pre-commit hooks; don't run project-wide type-checks manually.
 - Use `errorMessage(err)` from `@lmnr-ai/types` for stringifying unknown error values. `@lmnr-ai/types/utils.ts` is the canonical home for small shared runtime helpers that all packages can depend on (it already has a runtime build, not just types).
 
