@@ -143,7 +143,7 @@ export const spanType = (runType: unknown): string => {
  * `type` out of a human message's kwargs, so the class name decides);
  * `mapChatMessagesToStoredMessages` gives `{type: "ai", data: {...}}`.
  */
-export const lcMessage = (message: unknown): Json | undefined => {
+const lcMessage = (message: unknown): Json | undefined => {
   const msg = asObject(message);
   if (!msg) return undefined;
   const kwargs = asObject(msg.kwargs);
@@ -210,7 +210,7 @@ const withSystem = (messages: unknown[], system: unknown): unknown[] =>
  * - a bare `{prompt: "..."}` or string.
  * Undefined for anything else; the caller keeps the raw inputs.
  */
-export const llmInput = (
+const llmInput = (
   inputs: unknown,
   invocationParams?: unknown,
 ): { messages: unknown[]; tools: unknown } | undefined => {
@@ -290,7 +290,7 @@ const generationMessageFields = (outputs: Json): Json | undefined => {
  * (`wrapAnthropic`, hand-written runs); `{messages: [...]}`; or a string
  * (`{output: "..."}` from a `traceable` that returned one).
  */
-export const llmOutput = (outputs: unknown): unknown[] | undefined => {
+const llmOutput = (outputs: unknown): unknown[] | undefined => {
   if (typeof outputs === "string") {
     return outputs ? [{ role: "assistant", content: outputs }] : undefined;
   }

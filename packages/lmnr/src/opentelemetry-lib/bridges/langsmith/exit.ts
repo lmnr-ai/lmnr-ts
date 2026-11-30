@@ -28,7 +28,7 @@ const logger = initializeLogger();
 const EXIT_SIGNALS = ["SIGINT", "SIGTERM"] as const;
 
 // A second Ctrl-C exits at once anyway: the hook is gone by then.
-export const SIGNAL_FLUSH_TIMEOUT_MS = 3_000;
+const SIGNAL_FLUSH_TIMEOUT_MS = 3_000;
 
 export class ExitHooks {
   private installed = false;

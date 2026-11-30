@@ -55,18 +55,18 @@ import {
 const logger = initializeLogger();
 
 // The LangSmith run a span came from, to find it in LangSmith.
-export const LANGSMITH_RUN_ID = "langsmith.run.id";
-export const LANGSMITH_RUN_TYPE = "langsmith.run.type";
+const LANGSMITH_RUN_ID = "langsmith.run.id";
+const LANGSMITH_RUN_TYPE = "langsmith.run.type";
 // Set on a run that had not ended when Laminar shut down or the process
 // exited; its span ends then (`endOpenRuns`).
-export const LANGSMITH_RUN_INCOMPLETE = "langsmith.run.incomplete";
+const LANGSMITH_RUN_INCOMPLETE = "langsmith.run.incomplete";
 
 // Open runs, and recently finished ones (for children that start after their
 // parent ended, and updates that follow a complete create). Both bounded: a
 // run whose update never comes is dropped when evicted. At shutdown and
 // process exit, the runs still open are emitted as incomplete.
-export const MAX_OPEN_RUNS = 10_000;
-export const MAX_FINISHED_RUNS = 10_000;
+const MAX_OPEN_RUNS = 10_000;
+const MAX_FINISHED_RUNS = 10_000;
 
 const FNV_OFFSET = 0xcbf29ce484222325n;
 const FNV_PRIME = 0x100000001b3n;

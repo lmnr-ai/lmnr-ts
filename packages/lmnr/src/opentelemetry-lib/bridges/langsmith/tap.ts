@@ -291,7 +291,7 @@ export const langsmithCopies = (): LangSmithCopy[] =>
   copiesOf(loadAll("langsmith", "."), loadAll("langsmith", "./run_trees"));
 
 /** The copies `import()` reaches (see `importModule`). */
-export const importedLangsmithCopies = async (): Promise<LangSmithCopy[]> =>
+const importedLangsmithCopies = async (): Promise<LangSmithCopy[]> =>
   copiesOf(
     await importAll("langsmith", "."),
     await importAll("langsmith", "./run_trees"),
