@@ -47,6 +47,8 @@ Work inside a specific package with `pnpm --filter @lmnr-ai/lmnr ...` or `cd pac
 - Line width is biome's default **80** (`biome.json` sets no `lineWidth`); the old `@stylistic/max-len`-at-100 note was stale. `biome check --write` rewraps for you, so let it rather than hand-wrapping.
 - **Biome's `includes` is `**`, so it formats and lints non-source files too — including JSON test fixtures / nock cassettes under `packages/lmnr/test/recordings/`.** `JSON.stringify(x, null, 2)` output does NOT match biome's JSON formatting, so a freshly recorded cassette fails CI's `pnpm lint` until you run `biome check --write` on it. Do that for every new or re-recorded cassette.
 - `assist/source/organizeImports` is enforced: imports sort ASCII with uppercase first, so a type export like `ResourceKind` must precede `recordError` in the same import block. `noExplicitAny` is only a **warning** and is pre-existing throughout the instrumentation code — don't chase it.
+- **`biome check --write` rewrites `Object.prototype.hasOwnProperty.call(o, k)` to `Object.hasOwn(o, k)`** (`noPrototypeBuiltins`), and the root `tsconfig.json`'s `lib` predates ES2022, so `pnpm typecheck` then fails with TS2550. Use `Object.getOwnPropertyDescriptor(o, k)` instead. Likewise `globalThis` cast to `Record<string, any>` can't be indexed by a `Symbol.for(...)` key (TS2538); cast to `Record<symbol, unknown>`.
+- **Run `pnpm build` from the repo root before pushing**, not just in `packages/lmnr`: only the root one runs `pnpm typecheck` (`tsc` over every package and `test/`), which is CI's `build` job. The root `tsc` needs `NODE_OPTIONS=--max-old-space-size=8192` here or it aborts out of memory.
 
 ## Memory files
 

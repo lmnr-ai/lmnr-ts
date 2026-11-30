@@ -91,9 +91,9 @@ const TRACING_ALS_KEY = Symbol.for("ls:tracing_async_local_storage");
 const ownerOf = (value: unknown, name: string): Json | undefined => {
   let current: unknown = value;
   while (isObject(current)) {
-    if (Object.hasOwn(current, name)) {
-      return typeof current[name] === "function" ? current : undefined;
-    }
+    // Not `Object.hasOwn`: the repo's `lib` target predates ES2022.
+    const own = Object.getOwnPropertyDescriptor(current, name);
+    if (own) return typeof own.value === "function" ? current : undefined;
     current = Object.getPrototypeOf(current);
   }
   return undefined;
@@ -598,7 +598,9 @@ export class LangSmithTap {
    * loop turn later. Nothing happens if no copy has created the storage yet.
    */
   private patchOnFirstRun(): void {
-    const storage: unknown = (globalThis as Json)[TRACING_ALS_KEY];
+    const storage: unknown = (globalThis as Record<symbol, unknown>)[
+      TRACING_ALS_KEY
+    ];
     if (!isObject(storage) || typeof storage.run !== "function") return;
     const seen = new WeakSet<object>();
     const tap = this;
