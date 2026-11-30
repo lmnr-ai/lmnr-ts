@@ -26,9 +26,9 @@ import {
   GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS,
   GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
   LS_PROVIDER_ALIASES,
-  normalizeMessages,
   requestParameterAttributes,
-} from "../langfuse/translate";
+} from "../shared/attributes";
+import { normalizeMessages } from "../shared/messages";
 
 type Json = Record<string, any>;
 type Attrs = Record<string, AttributeValue>;

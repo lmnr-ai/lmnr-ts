@@ -42,7 +42,7 @@ LangSmith sends a run's create at its start, so after an exit mid-run it keeps t
 
 ## Translation (`translate.ts`)
 
-Port of Python `translate.py`, reusing the Langfuse bridge's `normalizeMessages`, `requestParameterAttributes` (extracted from `modelParameterAttributes` for this) and `LS_PROVIDER_ALIASES`, and the LangChain instrumentation's `smallState`. JS-specific additions:
+Port of Python `translate.py`, reusing `normalizeMessages`, `requestParameterAttributes` and `LS_PROVIDER_ALIASES` from `../shared/`, and the LangChain instrumentation's `smallState`. JS-specific additions:
 
 - LangChain JS serializes a `HumanMessage` without `type` in `kwargs`; the class name (`id[-1]`) decides the role.
 - Internal metadata also drops `versions` (LangChain JS's package versions); `ls_invocation_params`, `ls_integration` and the like go by the `ls_` prefix. LangChain JS copies `model` / `stream` from invocation params into metadata; dropped on the root by the same equality check as Python (compared as JSON).
