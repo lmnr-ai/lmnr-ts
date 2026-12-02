@@ -8,7 +8,10 @@ import {
 
 import { Laminar } from "../../../laminar";
 import { initializeLogger, parseJson, toJson } from "../../../utils";
-import { LaminarContextManager } from "../../tracing/context";
+import {
+  ASSOCIATION_PROPERTIES_KEY,
+  LaminarContextManager,
+} from "../../tracing/context";
 import { getInstrumentOption } from "../../tracing/instrument-options";
 import { LaminarSpan } from "../../tracing/span";
 import { instrumentationScopeAttributes } from "../shared/base";
@@ -115,6 +118,28 @@ const threadIdOf = (
   return threadId === undefined || threadId === null
     ? undefined
     : String(threadId);
+};
+
+// LangSmith's thread keys, in the order it reads them
+const SESSION_METADATA_KEYS = ["session_id", "thread_id", "conversation_id"];
+
+/**
+ * The run's thread, which becomes the Laminar session. LangSmith groups traces
+ * into a thread (a conversation) by the first of these metadata keys it finds;
+ * LangGraph's `thread_id` reaches the metadata from `configurable`. Same keys
+ * and order as the LangSmith bridge.
+ */
+const sessionIdOf = (
+  metadata: Record<string, any> | undefined,
+): string | undefined => {
+  for (const key of SESSION_METADATA_KEYS) {
+    const value = metadata?.[key];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return String(value);
+    }
+    if (typeof value === "string" && value) return value;
+  }
+  return undefined;
 };
 
 /**
@@ -456,6 +481,17 @@ export class LaminarCallbackHandler {
     }
 
     const parentContext = this.parentContext(parentRunId);
+    // A session the run inherits (`observe({ sessionId })`, an outer run's
+    // thread) wins over the run's own, as it does in the LangSmith bridge.
+    // Passed explicitly: `Laminar.startSpan` reads association properties
+    // from the active context, not from the one it is given. The run's
+    // context gets the session from the span, so child runs and provider SDK
+    // spans under this run join the session too.
+    const inherited = (
+      parentContext.getValue(ASSOCIATION_PROPERTIES_KEY) as
+        | { sessionId?: string }
+        | undefined
+    )?.sessionId;
     const span = skip
       ? undefined
       : this.startSpan(name, spanType, parentContext, {
@@ -463,6 +499,7 @@ export class LaminarCallbackHandler {
           tags,
           metadata,
           startTime,
+          sessionId: inherited ?? sessionIdOf(metadata),
         });
     const run: Run = {
       span,
@@ -496,11 +533,13 @@ export class LaminarCallbackHandler {
       tags,
       metadata,
       startTime,
+      sessionId,
     }: {
       attributes?: Record<string, string>;
       tags?: string[];
       metadata?: Record<string, any>;
       startTime?: HrTime;
+      sessionId?: string;
     },
   ): LaminarSpan {
     const span = Laminar.startSpan({
@@ -508,6 +547,7 @@ export class LaminarCallbackHandler {
       spanType,
       context: parentContext,
       startTime,
+      sessionId,
     }) as LaminarSpan;
     span.setAttributes(instrumentationScopeAttributes(CORE_PACKAGE));
     if (attributes) {
