@@ -175,7 +175,7 @@ const messagesOf = (items: unknown[]): unknown[] =>
  * Hand-written LLM spans may log a string or `{messages}` / `{prompt}`.
  * Returns undefined for anything else; the caller keeps the raw input.
  */
-export const llmInput = (value: unknown): unknown[] | undefined => {
+const llmInput = (value: unknown): unknown[] | undefined => {
   if (typeof value === "string") {
     return value ? [{ role: "user", content: value }] : undefined;
   }
@@ -209,7 +209,7 @@ export const llmInput = (value: unknown): unknown[] | undefined => {
  * (`{role, content: [blocks]}`), LangChain `{generations}`, a message list, a
  * `{choices}` completion or a string.
  */
-export const llmOutput = (value: unknown): unknown[] | undefined => {
+const llmOutput = (value: unknown): unknown[] | undefined => {
   if (typeof value === "string") {
     return value ? [{ role: "assistant", content: value }] : undefined;
   }

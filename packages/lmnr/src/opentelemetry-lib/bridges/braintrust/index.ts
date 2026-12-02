@@ -132,7 +132,10 @@ export class BraintrustBridge implements Bridge {
       "Braintrust bridge",
       async () => {
         await tap.flushLoggers();
-        return recorder.endOpenSpans();
+        recorder.endOpenSpans();
+        // Everything emitted, including the spans Braintrust's flush just
+        // finished, so the processor is flushed whenever there is any.
+        return recorder.takeEmitted();
       },
       async () => {
         await getSpanProcessor()?.forceFlush();
@@ -143,11 +146,14 @@ export class BraintrustBridge implements Bridge {
   }
 
   /**
-   * Record the spans that haven't ended as incomplete, before Laminar's
-   * final flush: once the bridge is uninstalled, their ends can't arrive.
+   * Flush Braintrust's background loggers, so the rows still queued reach
+   * the recorder while the tap is installed, then record the spans that
+   * haven't ended as incomplete. Runs before Laminar's final flush: once the
+   * bridge is uninstalled, neither can arrive.
    */
-  onShutdown(): void {
+  async onShutdown(): Promise<void> {
     try {
+      await this.tap?.flushLoggers();
       const ended = this.recorder?.endOpenSpans() ?? 0;
       if (ended > 0) {
         logger.debug(`Laminar braintrust bridge: ${ended} spans had not ended`);

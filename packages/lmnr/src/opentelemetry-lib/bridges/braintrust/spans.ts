@@ -203,6 +203,8 @@ export class BraintrustSpanRecorder {
   private readonly open = new Map<string, OpenSpan>();
   private readonly finished = new Map<string, SpanNode>();
   private readonly contexts = new Map<string, Context>();
+  // Spans emitted since `takeEmitted()` last read it.
+  private emitted = 0;
 
   constructor(private readonly bridgeVersion: string | undefined) {}
 
@@ -506,6 +508,18 @@ export class BraintrustSpanRecorder {
       });
     }
     span.end(endMs);
+    this.emitted += 1;
+  }
+
+  /**
+   * How many spans were emitted since the last call. The exit hook flushes
+   * Laminar's processor only when this is non-zero: Braintrust's last flush
+   * emits finished spans too, not only the incomplete ones.
+   */
+  takeEmitted(): number {
+    const emitted = this.emitted;
+    this.emitted = 0;
+    return emitted;
   }
 
   clear(): void {
