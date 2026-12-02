@@ -69,7 +69,12 @@ import {
   USER_ID,
 } from "./opentelemetry-lib/tracing/attributes";
 import type { SpanProcessorCompat } from "./opentelemetry-lib/tracing/compat";
-import { LaminarContextManager } from "./opentelemetry-lib/tracing/context";
+import {
+  ASSOCIATION_PROPERTIES_KEY,
+  AssociationProperties,
+  LaminarContextManager,
+  mergeAssociationProperties,
+} from "./opentelemetry-lib/tracing/context";
 import {
   type InstrumentOptions,
   resetInstrumentOptions,
@@ -1165,8 +1170,13 @@ export class Laminar {
     const tagProperties = tags
       ? { [`${ASSOCIATION_PROPERTIES}.tags`]: Array.from(new Set(tags)) }
       : {};
-    const ctxAssociationProperties =
-      LaminarContextManager.getAssociationProperties();
+    // The context the span parents from wins over the active one
+    const ctxAssociationProperties = mergeAssociationProperties(
+      LaminarContextManager.getAssociationProperties(),
+      context?.getValue(ASSOCIATION_PROPERTIES_KEY) as
+        | AssociationProperties
+        | undefined,
+    );
     const userIdValue =
       userId ?? parentUserId ?? ctxAssociationProperties.userId;
     const sessionIdValue =

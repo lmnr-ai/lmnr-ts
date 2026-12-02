@@ -48,6 +48,8 @@ const Anthropic = createRequire(require.resolve("@langchain/anthropic"))(
 );
 
 const SESSION_ID = "lmnr.association.properties.session_id";
+const USER_ID = "lmnr.association.properties.user_id";
+const TAGS = "lmnr.association.properties.tags";
 
 const LANGCHAIN_MODULES = {
   callbackManagerModule: CallbackManagerModule,
@@ -258,7 +260,9 @@ void describe("LangChain instrumentation", () => {
 
     assert.strictEqual(llm.attributes["lmnr.span.type"], "LLM");
     assert.strictEqual(llm.attributes["gen_ai.operation.name"], "chat");
-    assert.strictEqual(llm.attributes["gen_ai.system"], "langchain");
+    // LangChain's `ls_provider`, as LangSmith records it: a model without a
+    // provider of its own gets its class name
+    assert.strictEqual(llm.attributes["gen_ai.system"], "FakeListChatModel");
     const input = JSON.parse(llm.attributes["gen_ai.input.messages"] as string);
     assert.deepStrictEqual(input.at(-1).role, "user");
     assert.ok(JSON.stringify(input).includes("Hello?"));
@@ -736,7 +740,6 @@ void describe("LangChain instrumentation", () => {
     // Provider and observe spans under the graph join the session too
     assert.deepStrictEqual([...new Set(spans.map((s) => s.name))].sort(), [
       "LangGraph.workflow",
-      "execute_task __start__",
       "execute_task call_model",
       "in_node",
       "openai.chat",
@@ -794,6 +797,99 @@ void describe("LangChain instrumentation", () => {
     const spans = exporter.getFinishedSpans();
     assert.strictEqual(spans.length, 1);
     assert.strictEqual(spans[0].attributes[SESSION_ID], undefined);
+  });
+
+  void it("puts a nested glue run's thread on the context its body runs in", async () => {
+    // The unnamed lambda is glue (no span), and brings the thread itself
+    const outer = RunnableLambda.from(async (x: string, config: any) =>
+      RunnableLambda.from((y: string) =>
+        observe({ name: "inner" }, async () => y),
+      ).invoke(x, { ...config, metadata: { thread_id: "thread-1" } }),
+    ).withConfig({ runName: "outer" });
+    await outer.invoke("hi");
+
+    const spans = exporter.getFinishedSpans();
+    assert.deepStrictEqual(spans.map((s) => s.name).sort(), [
+      "inner",
+      "outer.workflow",
+    ]);
+    assert.strictEqual(
+      findSpan(spans, "inner").attributes[SESSION_ID],
+      "thread-1",
+    );
+    assert.strictEqual(
+      findSpan(spans, "outer.workflow").attributes[SESSION_ID],
+      undefined,
+    );
+  });
+
+  void it("makes user_id metadata the user, under an enclosing user", async () => {
+    const chain = RunnableLambda.from((x: string) => x)
+      .withConfig({ runName: "step" })
+      .pipe(RunnableLambda.from((x: string) => x));
+    await chain.invoke("hi", { metadata: { user_id: 42 } });
+    for (const span of exporter.getFinishedSpans()) {
+      assert.strictEqual(span.attributes[USER_ID], "42");
+    }
+
+    exporter.reset();
+    await observe({ name: "outer", userId: "outer-user" }, () =>
+      chain.invoke("hi", { metadata: { user_id: "run-user" } }),
+    );
+    for (const span of exporter.getFinishedSpans()) {
+      assert.strictEqual(span.attributes[USER_ID], "outer-user");
+    }
+  });
+
+  void it("records the run's own tags as trace tags", async () => {
+    const chain = RunnableLambda.from((x: string) => x)
+      .withConfig({ runName: "step" })
+      .pipe(RunnableLambda.from((x: string) => x));
+    await chain.invoke("hi", { tags: ["prod", "prod", "langsmith:nostream"] });
+
+    const spans = exporter.getFinishedSpans();
+    // `seq:step:1` on the step and LangSmith's markers are left out
+    for (const span of spans) {
+      assert.deepStrictEqual(span.attributes[TAGS], ["prod"], span.name);
+      assert.strictEqual(span.attributes["langchain.tags"], undefined);
+    }
+  });
+
+  void it("takes the provider from ls_provider", async () => {
+    class FakeBedrock extends FakeListChatModel {
+      getLsParams(options: any) {
+        return { ...super.getLsParams(options), ls_provider: "amazon_bedrock" };
+      }
+    }
+    await new FakeBedrock({ responses: ["ok"] }).invoke("hi");
+
+    const [span] = exporter.getFinishedSpans();
+    // `bedrock`, the provider Laminar's prices use, not `aws.bedrock`
+    assert.strictEqual(span.attributes["gen_ai.system"], "bedrock");
+    assert.strictEqual(span.attributes["gen_ai.provider.name"], "bedrock");
+  });
+
+  void it("skips nested runs LangSmith hides, and keeps a root one", async () => {
+    const hidden = RunnableLambda.from((x: string) => x).withConfig({
+      runName: "hidden",
+      tags: ["langsmith:hidden"],
+    });
+    await RunnableLambda.from(async (x: string, config: any) =>
+      hidden.invoke(x, config),
+    )
+      .withConfig({ runName: "outer" })
+      .invoke("hi");
+    assert.deepStrictEqual(
+      exporter.getFinishedSpans().map((s) => s.name),
+      ["outer.workflow"],
+    );
+
+    exporter.reset();
+    await hidden.invoke("hi");
+    assert.deepStrictEqual(
+      exporter.getFinishedSpans().map((s) => s.name),
+      ["hidden.workflow"],
+    );
   });
 
   void it("records no LangGraph topology when recordGraph is off", async (t) => {
@@ -986,10 +1082,7 @@ void describe("LangChain instrumentation", () => {
           "lmnr.association.properties.langgraph.nodes"
         ] as string,
       ).map((n: any) => n.id);
-      const task = spans.find(
-        (s) =>
-          parentOf(s, spans) === root && s.name !== "execute_task __start__",
-      )!;
+      const task = spans.find((s) => parentOf(s, spans) === root)!;
       const taskNode = task.name.replace("execute_task ", "");
       assert.ok(nodeIds.includes(taskNode));
       assert.strictEqual(

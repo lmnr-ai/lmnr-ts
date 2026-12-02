@@ -9,7 +9,13 @@
 import { type AttributeValue } from "@opentelemetry/api";
 
 import { toJson } from "../../../utils";
-import { smallState } from "../../instrumentation/langchain/span-utils";
+import {
+  HIDDEN_TAG,
+  normalizeFinishReason,
+  smallState,
+  threadAssociation,
+  userTags,
+} from "../../instrumentation/langchain/span-utils";
 import {
   ASSOCIATION_PROPERTIES,
   GEN_AI_INPUT_MESSAGES,
@@ -36,37 +42,11 @@ type Attrs = Record<string, AttributeValue>;
 // LangSmith run types recorded as LLM / TOOL spans; the rest are DEFAULT.
 export const LLM_RUN_TYPES = new Set(["llm", "embedding"]);
 const TOOL_RUN_TYPES = new Set(["tool"]);
-
-// Metadata keys LangSmith reads as a thread id, in the order its UI does.
-const SESSION_METADATA_KEYS = ["session_id", "thread_id", "conversation_id"];
-const USER_METADATA_KEY = "user_id";
-
-// Metadata that LangSmith, LangChain and LangGraph add themselves. Not the
-// user's trace metadata, so it is left out of Laminar's. `versions` is
-// LangChain JS's package versions.
-const INTERNAL_METADATA_PREFIXES = [
-  "ls_",
-  "langgraph_",
-  "LANGSMITH_",
-  "LANGCHAIN_",
-  "__",
-];
-const INTERNAL_METADATA_KEYS = new Set([
-  "revision_id",
-  "lc_versions",
-  "versions",
-  "_type",
-  "usage_metadata",
-  "checkpoint_ns",
-  "checkpoint_id",
-  ...SESSION_METADATA_KEYS,
-  USER_METADATA_KEY,
-]);
-
-// Run tags LangChain and LangGraph add to mark steps (`seq:step:1`,
-// `graph:step:2`, `map:key:...`) and LangSmith's own `langsmith:*` markers.
-const INTERNAL_TAG = /^(seq:step:\d+|graph:step:\d+|map:key:.*|langsmith:.*)$/s;
-const HIDDEN_TAG = "langsmith:hidden";
+// LangChain runs whose payloads are recorded as they are. Every other one
+// (chains, graphs and nodes, prompt templates, output parsers) carries graph
+// state, rendered prompts or whole model messages, so only its known-small
+// keys are kept, as the LangChain instrumentation does.
+const PAYLOAD_RUN_TYPES = new Set(["llm", "embedding", "tool", "retriever"]);
 
 // Nested LangChain runs that only glue steps together; the LangChain
 // instrumentation records no span for them either (see `langchain/AGENTS.md`).
@@ -343,13 +323,18 @@ const llmOutput = (outputs: unknown): unknown[] | undefined => {
   return message ? [message] : undefined;
 };
 
+/** Whether only a LangChain run's known-small payload keys are kept. */
+const keepsSmallState = (runType: unknown, isLangchain: boolean): boolean =>
+  isLangchain &&
+  !(typeof runType === "string" && PAYLOAD_RUN_TYPES.has(runType));
+
 /**
  * `gen_ai.input.messages` / `gen_ai.tool.definitions` for an LLM run with a
  * recognized shape, `lmnr.span.input` otherwise.
  *
  * LangChain chain runs (graphs, nodes, sequences) carry whole graph state as
- * input and output, so only its known-small keys are kept, as the LangChain
- * instrumentation does.
+ * input and output, prompt and parser runs whole prompts and model messages,
+ * so only their known-small keys are kept (`keepsSmallState`).
  */
 export const inputAttributes = (
   runType: unknown,
@@ -371,7 +356,7 @@ export const inputAttributes = (
       return out;
     }
   }
-  if (isLangchain && runType === "chain") {
+  if (keepsSmallState(runType, isLangchain)) {
     const kept = smallState(inputs);
     return Object.keys(kept).length > 0 ? jsonAttrs(SPAN_INPUT, kept) : {};
   }
@@ -394,7 +379,7 @@ export const outputAttributes = (
       );
     }
   }
-  if (isLangchain && runType === "chain") {
+  if (keepsSmallState(runType, isLangchain)) {
     const kept = smallState(outputs);
     return Object.keys(kept).length > 0 ? jsonAttrs(SPAN_OUTPUT, kept) : {};
   }
@@ -414,17 +399,105 @@ const jsonAttrs = (key: string, value: unknown): Attrs => {
 
 // --- model, provider, usage --------------------------------------------------
 
+/** LangChain's generations, every batch flattened. */
+const allGenerations = (outputs: Json): Json[] =>
+  (asList(outputs.generations) ?? [])
+    .flatMap((batch) => (Array.isArray(batch) ? batch : [batch]))
+    .map((generation) => asObject(generation) ?? {});
+
+/** The fields of a LangChain generation's AI message. */
+const messageFields = (generation: Json): Json => {
+  const message = asObject(generation.message) ?? {};
+  return asObject(message.kwargs) ?? asObject(message.data) ?? {};
+};
+
+const sumInto = (target: Json, key: string, value: unknown): void => {
+  const n = asNumber(value);
+  if (n !== undefined) target[key] = (target[key] ?? 0) + n;
+};
+
+/**
+ * The `usage_metadata` of every AI message in LangChain's generations, summed
+ * as the LangChain instrumentation does.
+ */
+const generationsUsage = (outputs: Json): Json | undefined => {
+  let found = false;
+  const total: Json = {};
+  const inputDetails: Json = {};
+  const outputDetails: Json = {};
+  for (const generation of allGenerations(outputs)) {
+    const usage = asObject(messageFields(generation).usage_metadata) ?? {};
+    if (Object.keys(usage).length === 0) continue;
+    found = true;
+    for (const key of ["input_tokens", "output_tokens", "total_tokens"]) {
+      sumInto(total, key, usage[key]);
+    }
+    const inDetails = asObject(usage.input_token_details) ?? {};
+    sumInto(inputDetails, "cache_read", inDetails.cache_read);
+    sumInto(inputDetails, "cache_creation", inDetails.cache_creation);
+    sumInto(
+      outputDetails,
+      "reasoning",
+      asObject(usage.output_token_details)?.reasoning,
+    );
+  }
+  if (!found) return undefined;
+  return {
+    ...total,
+    input_token_details: inputDetails,
+    output_token_details: outputDetails,
+  };
+};
+
 /**
  * LangSmith's `usage_metadata`, where its backend looks for it: in the
  * outputs, in the run's metadata (streamed / integration runs), or on
- * LangChain's AI message.
+ * LangChain's AI messages.
  */
 const usageMetadata = (outputs: unknown, metadata: Json): Json | undefined => {
   const data = asObject(outputs) ?? {};
   const usage =
     asObject(data.usage_metadata) ?? asObject(metadata.usage_metadata);
   if (usage) return usage;
-  return asObject(generationMessageFields(data)?.usage_metadata);
+  return generationsUsage(data);
+};
+
+/**
+ * `gen_ai.response.finish_reasons`, unique and in order, in the words the
+ * LangChain instrumentation uses: LangChain's generations (`generationInfo`
+ * or the AI message's `response_metadata`), OpenAI's `choices`, or a message
+ * with Anthropic's `stop_reason`.
+ */
+export const finishReasonAttributes = (outputs: unknown): Attrs => {
+  const data = asObject(outputs) ?? {};
+  const raw: unknown[] = [];
+  for (const generation of allGenerations(data)) {
+    const info =
+      asObject(generation.generationInfo) ??
+      asObject(generation.generation_info);
+    const metadata =
+      asObject(messageFields(generation).response_metadata) ?? {};
+    raw.push(
+      info?.finish_reason ||
+        info?.stop_reason ||
+        metadata.finish_reason ||
+        metadata.stop_reason,
+    );
+  }
+  for (const choice of asList(data.choices) ?? []) {
+    raw.push(asObject(choice)?.finish_reason);
+  }
+  if (raw.length === 0) raw.push(data.stop_reason);
+  const reasons = [
+    ...new Set(
+      raw
+        .map(normalizeFinishReason)
+        .filter((r): r is string => r !== undefined),
+    ),
+  ];
+  return reasons.length > 0
+    ? { "gen_ai.response.finish_reasons": reasons }
+    : {};
 };
 
 /**
@@ -617,74 +690,73 @@ export const responseAttributes = (outputs: unknown): Attrs => {
   return out;
 };
 
-// --- session, user, tags, metadata -------------------------------------------
-
-const text = (value: unknown): string | undefined => {
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return typeof value === "string" && value ? value : undefined;
-};
-
-const sameJson = (a: unknown, b: unknown): boolean =>
-  a === b || (toJson(a) !== undefined && toJson(a) === toJson(b));
+// --- session, user, tags, agents, tools -------------------------------------
 
 /**
- * Session, user, tags and (on the root run) trace metadata.
+ * Session, user and tags, as the LangChain instrumentation records them.
  *
  * LangSmith groups runs into threads by the `session_id`, `thread_id` or
  * `conversation_id` metadata key (LangGraph sets `thread_id`), which becomes
- * Laminar's session. Metadata is inherited by child runs in LangSmith, so
- * only the root run's becomes Laminar trace metadata, without the keys
- * LangSmith, LangChain and LangGraph add themselves.
+ * Laminar's session; `user_id` becomes the user. The run's metadata itself is
+ * not recorded: the LangChain instrumentation leaves it out by default too.
  */
-export const associationAttributes = (
-  metadata: Json,
-  tags: unknown,
-  isRoot: boolean,
-  invocationParams?: unknown,
-): Attrs => {
+export const associationAttributes = (metadata: Json, tags: unknown): Attrs => {
   const out: Attrs = {};
-  for (const key of SESSION_METADATA_KEYS) {
-    const sessionId = text(metadata[key]);
-    if (sessionId) {
-      out[SESSION_ID] = sessionId;
-      break;
-    }
-  }
-  const userId = text(metadata[USER_METADATA_KEY]);
+  const { sessionId, userId } = threadAssociation(metadata);
+  if (sessionId) out[SESSION_ID] = sessionId;
   if (userId) out[USER_ID] = userId;
+  const kept = userTags(tags);
+  if (kept) out[`${ASSOCIATION_PROPERTIES}.tags`] = kept;
+  return out;
+};
 
-  if (Array.isArray(tags)) {
-    const kept = [
-      ...new Set(
-        tags.filter(
-          (t): t is string => typeof t === "string" && !INTERNAL_TAG.test(t),
-        ),
-      ),
-    ];
-    if (kept.length > 0) out[`${ASSOCIATION_PROPERTIES}.tags`] = kept;
-  }
-
-  if (isRoot) {
-    // LangChain copies a chat model's invocation params into its metadata.
-    const params = asObject(invocationParams) ?? {};
-    for (const [key, value] of Object.entries(metadata)) {
-      if (
-        INTERNAL_METADATA_KEYS.has(key) ||
-        INTERNAL_METADATA_PREFIXES.some((prefix) => key.startsWith(prefix)) ||
-        (key in params && sameJson(params[key], value)) ||
-        value === undefined ||
-        value === null
-      ) {
-        continue;
+/**
+ * A LangChain chain run's place in the agent, as the LangChain
+ * instrumentation records it: the root of a LangChain run tree (no parent,
+ * or a parent outside LangChain, e.g. a `traceable`) is the agent, and every
+ * nested chain run a task. LangGraph's `thread_id` is the conversation id.
+ */
+export const agentAttributes = (
+  name: string,
+  runId: string,
+  metadata: Json,
+  isLangchainRoot: boolean,
+): Attrs => {
+  const out: Attrs = isLangchainRoot
+    ? {
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.agent.name": name,
+        "gen_ai.agent.id": runId,
       }
-      const v =
-        typeof value === "string" ||
-        typeof value === "boolean" ||
-        typeof value === "number"
-          ? value
-          : toJson(value);
-      if (v !== undefined) out[`${ASSOCIATION_PROPERTIES}.metadata.${key}`] = v;
-    }
+    : { "gen_ai.operation.name": "execute_task" };
+  const threadId = metadata.thread_id;
+  if (threadId !== undefined && threadId !== null) {
+    out["gen_ai.conversation.id"] = String(threadId);
+  }
+  return out;
+};
+
+/**
+ * A tool run's identity, as the LangChain instrumentation records it: the
+ * tool name, and the id of the model's tool call it answers (LangChain puts
+ * it in `extra.tool_call_id`), so consumers that key TOOL spans by these
+ * (lmnr-atif) match them to the LLM's `tool_call` parts. Port of lmnr-python's
+ * `tool_attributes`.
+ */
+export const toolAttributes = (
+  runType: unknown,
+  name: string,
+  extra: Json,
+): Attrs => {
+  if (typeof runType !== "string" || !TOOL_RUN_TYPES.has(runType)) return {};
+  const out: Attrs = {
+    "gen_ai.operation.name": "execute_tool",
+    "gen_ai.tool.name": name,
+    "gen_ai.tool.type": "function",
+  };
+  const toolCallId = extra.tool_call_id;
+  if (typeof toolCallId === "string" && toolCallId) {
+    out["gen_ai.tool.call.id"] = toolCallId;
   }
   return out;
 };

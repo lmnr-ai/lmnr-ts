@@ -38,13 +38,9 @@ const STRING_MODEL_PARAMETERS: [string, string][] = [
   ["service_tier", "gen_ai.request.service_tier"],
 ];
 
-// LangChain's `ls_provider` values that differ from the provider names in
-// Laminar's model prices.
-export const LS_PROVIDER_ALIASES: Record<string, string> = {
-  amazon_bedrock: "bedrock",
-  google_vertexai: "vertex_ai",
-  google_genai: "gemini",
-};
+// LangChain's `ls_provider` aliases live with the LangChain instrumentation,
+// which reads them too.
+export { LS_PROVIDER_ALIASES } from "../../instrumentation/langchain/vendor-detection";
 
 const isObject = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);

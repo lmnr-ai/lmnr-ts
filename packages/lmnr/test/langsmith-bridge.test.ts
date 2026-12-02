@@ -47,7 +47,12 @@ import {
 import {
   associationAttributes,
   exceptionAttributes,
+  finishReasonAttributes,
+  inputAttributes,
   isGlueRun,
+  outputAttributes,
+  toolAttributes,
+  usageAttributes,
 } from "../src/opentelemetry-lib/bridges/langsmith/translate";
 import { _configuration } from "../src/opentelemetry-lib/configuration";
 import { LaminarContextManager } from "../src/opentelemetry-lib/tracing/context";
@@ -275,35 +280,126 @@ void describe("LangSmith bridge ids", () => {
 // ---------------------------------------------------------------------------
 
 void describe("LangSmith bridge translation", () => {
-  void it("keeps only the root run's own metadata", () => {
+  void it("records session, user and the run's own tags, not its metadata", () => {
     const metadata = {
+      thread_id: "t",
       session_id: "s",
       user_id: 42,
       tenant: "acme",
       ls_provider: "openai",
-      versions: { "@langchain/core": "1.0.0" },
-      LANGSMITH_PROJECT: "p",
-      model: "gpt-4o-mini",
-      nested: { a: 1 },
     };
     assert.deepStrictEqual(
-      associationAttributes(
-        metadata,
-        ["seq:step:1", "graph:step:2", "langsmith:hidden", "prod", "prod"],
-        true,
-        { model: "gpt-4o-mini" },
-      ),
+      associationAttributes(metadata, [
+        "seq:step:1",
+        "graph:step:2",
+        "langsmith:hidden",
+        "prod",
+        "prod",
+      ]),
       {
+        // `session_id` wins over `thread_id`, as in LangSmith's UI
         "lmnr.association.properties.session_id": "s",
         "lmnr.association.properties.user_id": "42",
         "lmnr.association.properties.tags": ["prod"],
-        "lmnr.association.properties.metadata.tenant": "acme",
-        "lmnr.association.properties.metadata.nested": '{"a":1}',
       },
     );
-    assert.deepStrictEqual(associationAttributes(metadata, [], false), {
-      "lmnr.association.properties.session_id": "s",
-      "lmnr.association.properties.user_id": "42",
+  });
+
+  void it("gives tool runs the tool's identity", () => {
+    assert.deepStrictEqual(
+      toolAttributes("tool", "get_weather", { tool_call_id: "call_1" }),
+      {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "get_weather",
+        "gen_ai.tool.type": "function",
+        "gen_ai.tool.call.id": "call_1",
+      },
+    );
+    assert.strictEqual(
+      toolAttributes("tool", "t", {})["gen_ai.tool.call.id"],
+      undefined,
+    );
+    assert.deepStrictEqual(toolAttributes("chain", "t", {}), {});
+  });
+
+  void it("records finish reasons as the LangChain instrumentation does", () => {
+    assert.deepStrictEqual(
+      finishReasonAttributes({
+        generations: [
+          [
+            { generationInfo: { finish_reason: "tool_calls" } },
+            {
+              message: {
+                lc: 1,
+                kwargs: { response_metadata: { stop_reason: "end_turn" } },
+              },
+            },
+            { generation_info: { finish_reason: "stop" } },
+          ],
+        ],
+      }),
+      { "gen_ai.response.finish_reasons": ["tool_call", "stop"] },
+    );
+    assert.deepStrictEqual(
+      finishReasonAttributes({ choices: [{ finish_reason: "length" }] }),
+      { "gen_ai.response.finish_reasons": ["length"] },
+    );
+    assert.deepStrictEqual(
+      finishReasonAttributes({ stop_reason: "tool_use" }),
+      {
+        "gen_ai.response.finish_reasons": ["tool_call"],
+      },
+    );
+    assert.deepStrictEqual(finishReasonAttributes({}), {});
+  });
+
+  void it("sums usage over every LangChain generation", () => {
+    const generation = (input: number, output: number, cacheRead: number) => ({
+      message: {
+        lc: 1,
+        kwargs: {
+          usage_metadata: {
+            input_tokens: input,
+            output_tokens: output,
+            total_tokens: input + output,
+            input_token_details: { cache_read: cacheRead },
+          },
+        },
+      },
+    });
+    assert.deepStrictEqual(
+      usageAttributes(
+        { generations: [[generation(10, 2, 4)], [generation(5, 1, 0)]] },
+        {},
+      ),
+      {
+        "gen_ai.usage.input_tokens": 15,
+        "gen_ai.usage.output_tokens": 3,
+        "llm.usage.total_tokens": 18,
+        "gen_ai.usage.cache_read.input_tokens": 4,
+      },
+    );
+  });
+
+  void it("drops LangChain prompt and parser payloads but small keys", () => {
+    for (const runType of ["prompt", "parser", "chain"]) {
+      assert.deepStrictEqual(
+        inputAttributes(runType, { question: "q", maxSteps: 3 }, {}, true),
+        { "lmnr.span.input": '{"maxSteps":3}' },
+        runType,
+      );
+      assert.deepStrictEqual(
+        outputAttributes(runType, { messages: ["big"] }, true),
+        {},
+        runType,
+      );
+    }
+    // Tool and retriever payloads, and runs outside LangChain, stay whole
+    assert.deepStrictEqual(inputAttributes("tool", { q: "x" }, {}, true), {
+      "lmnr.span.input": '{"q":"x"}',
+    });
+    assert.deepStrictEqual(inputAttributes("prompt", { q: "x" }, {}, false), {
+      "lmnr.span.input": '{"q":"x"}',
     });
   });
 
@@ -554,6 +650,14 @@ void describe("LangSmith bridge fixtures (langsmith 0.14.0)", () => {
       );
     }
     assert.strictEqual(graph.attributes["lmnr.span.output"], undefined);
+    assert.strictEqual(
+      graph.attributes["gen_ai.operation.name"],
+      "invoke_agent",
+    );
+    assert.strictEqual(
+      byName("inc", spans).attributes["gen_ai.operation.name"],
+      "execute_task",
+    );
     // `__start__` is tagged `langsmith:hidden`: no span, as in LangSmith's UI.
     assert.deepStrictEqual(spans.map((s) => s.name).sort(), [
       "LangGraph",
@@ -596,6 +700,92 @@ void describe("LangSmith bridge fixtures (langsmith 0.14.0)", () => {
     assert.strictEqual(lmSpans().length, 0);
     fresh.onUpdate(structuredClone(complete));
     assert.strictEqual(lmSpans().length, 1);
+  });
+
+  void it("marks the root of a LangChain tree as the agent, tools by their call", () => {
+    laminarExporter.reset();
+    const recorder = new LangSmithRunRecorder();
+    const lc = { runtime: { library: "langchain-js" } };
+    const id = (n: number) => `00000000-0000-7000-8000-00000000000${n}`;
+    const run = (n: number, name: string, fields: Record<string, any>) => ({
+      id: id(n),
+      name,
+      trace_id: id(1),
+      start_time: "2026-01-01T00:00:00.000001Z",
+      end_time: 1767225600001,
+      ...fields,
+    });
+    // A `traceable` (outside LangChain) calls a graph
+    recorder.onCreate(
+      run(1, "handler", { run_type: "chain", extra: {} }),
+      ROOT_CONTEXT,
+      undefined,
+    );
+    recorder.onCreate(
+      run(2, "graph", {
+        run_type: "chain",
+        parent_run_id: id(1),
+        extra: { ...lc, metadata: { thread_id: "t-1" } },
+      }),
+      ROOT_CONTEXT,
+      undefined,
+    );
+    recorder.onCreate(
+      run(3, "node", { run_type: "chain", parent_run_id: id(2), extra: lc }),
+      ROOT_CONTEXT,
+      undefined,
+    );
+    recorder.onCreate(
+      run(4, "get_weather", {
+        run_type: "tool",
+        parent_run_id: id(3),
+        extra: { ...lc, tool_call_id: "call_1" },
+        error: "Error: no weather",
+      }),
+      ROOT_CONTEXT,
+      undefined,
+    );
+    recorder.onCreate(
+      run(5, "ChatOpenAI", {
+        run_type: "llm",
+        parent_run_id: id(3),
+        extra: { ...lc, metadata: { ls_model_name: "gpt-4o-mini" } },
+        outputs: { generations: [[{ text: "hi" }]] },
+      }),
+      ROOT_CONTEXT,
+      undefined,
+    );
+    const spans = lmSpans();
+
+    const handler = byName("handler", spans);
+    assert.strictEqual(handler.attributes["gen_ai.operation.name"], undefined);
+    const graph = byName("graph", spans);
+    assert.strictEqual(
+      graph.attributes["gen_ai.operation.name"],
+      "invoke_agent",
+    );
+    assert.strictEqual(graph.attributes["gen_ai.agent.name"], "graph");
+    assert.strictEqual(graph.attributes["gen_ai.agent.id"], id(2));
+    assert.strictEqual(graph.attributes["gen_ai.conversation.id"], "t-1");
+    const node = byName("node", spans);
+    assert.strictEqual(
+      node.attributes["gen_ai.operation.name"],
+      "execute_task",
+    );
+    assert.strictEqual(node.attributes["gen_ai.agent.name"], undefined);
+
+    const tool = byName("get_weather", spans);
+    assert.strictEqual(
+      tool.attributes["gen_ai.operation.name"],
+      "execute_tool",
+    );
+    assert.strictEqual(tool.attributes["gen_ai.tool.name"], "get_weather");
+    assert.strictEqual(tool.attributes["gen_ai.tool.call.id"], "call_1");
+    assert.strictEqual(tool.attributes["error.type"], "Error");
+
+    // No model in the response: the request's, as the instrumentation does
+    const llm = byName("ChatOpenAI", spans);
+    assert.strictEqual(llm.attributes["gen_ai.response.model"], "gpt-4o-mini");
   });
 
   void it("reparents children of glue runs", () => {
@@ -688,9 +878,15 @@ void describe("LangSmith bridge (live)", () => {
         ["boom", "fake_llm", "qa_chain"],
       );
       const chain = byName("qa_chain");
+      // The run's metadata is not recorded, as in the LangChain
+      // instrumentation; its session and user are
       assert.strictEqual(
         chain.attributes["lmnr.association.properties.metadata.tenant"],
-        "acme",
+        undefined,
+      );
+      assert.strictEqual(
+        chain.attributes["lmnr.association.properties.session_id"],
+        "sess-1",
       );
       assert.strictEqual(
         parentId(byName("fake_llm")),
@@ -957,6 +1153,35 @@ void describe("LangSmith bridge (live)", () => {
       lmSpans().filter((s) => s.attributes["lmnr.span.type"] === "LLM").length,
       2,
     );
+  });
+
+  void it("records a LangChain tool call with its call id", async () => {
+    initLaminar();
+    const { client, settle } = langsmithClient();
+    const getWeather = tool(async ({ city }) => `sunny in ${city}`, {
+      name: "get_weather",
+      description: "Get the weather",
+      schema: z.object({ city: z.string() }),
+    });
+    await getWeather.invoke(
+      {
+        type: "tool_call",
+        id: "call_abc123",
+        name: "get_weather",
+        args: { city: "Paris" },
+      },
+      { callbacks: [new LangChainTracer({ client })] },
+    );
+    await settle();
+    await Laminar.flush();
+
+    const span = byName("get_weather");
+    assert.strictEqual(span.attributes["lmnr.span.type"], "TOOL");
+    assert.strictEqual(
+      span.attributes["gen_ai.operation.name"],
+      "execute_tool",
+    );
+    assert.strictEqual(span.attributes["gen_ai.tool.call.id"], "call_abc123");
   });
 
   void it("never breaks LangSmith when the bridge fails", async () => {

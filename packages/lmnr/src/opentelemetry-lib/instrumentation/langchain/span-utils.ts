@@ -380,15 +380,19 @@ const responseModelAndId = (response: any): { model?: string; id?: string } => {
   return { model, id: typeof id === "string" && id ? id : undefined };
 };
 
+/** A provider's finish reason in the GenAI semconv's words. */
+export const normalizeFinishReason = (raw: unknown): string | undefined =>
+  typeof raw === "string" && raw ? (FINISH_REASON_MAP[raw] ?? raw) : undefined;
+
 const finishReasonOf = (generation: any): string | undefined => {
   const info = asRecord(generation?.generationInfo);
   const metadata = asRecord(generation?.message?.response_metadata);
-  const raw =
+  return normalizeFinishReason(
     info.finish_reason ||
-    info.stop_reason ||
-    metadata.finish_reason ||
-    metadata.stop_reason;
-  return typeof raw === "string" ? (FINISH_REASON_MAP[raw] ?? raw) : undefined;
+      info.stop_reason ||
+      metadata.finish_reason ||
+      metadata.stop_reason,
+  );
 };
 
 export const setResponseAttributes = (
@@ -532,4 +536,59 @@ export const retrieverOutput = (documents: unknown): unknown[] => {
     if (pageContent === undefined || pageContent === null) return document;
     return { page_content: pageContent, metadata: document?.metadata ?? {} };
   });
+};
+
+// LangSmith's thread keys, in the order it reads them, and its user key
+const SESSION_METADATA_KEYS = ["session_id", "thread_id", "conversation_id"];
+const USER_METADATA_KEY = "user_id";
+
+const metadataText = (value: unknown): string | undefined => {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return typeof value === "string" && value ? value : undefined;
+};
+
+/**
+ * The run's thread and user, which become the Laminar session and user.
+ * LangSmith groups traces into a thread (a conversation) by the first of
+ * `session_id`, `thread_id`, `conversation_id` in a run's metadata; LangGraph's
+ * `thread_id` reaches the metadata from `configurable`. Shared by the
+ * LangChain instrumentation and the LangSmith bridge.
+ */
+export const threadAssociation = (
+  metadata: Record<string, any> | undefined,
+): { sessionId?: string; userId?: string } => {
+  const out: { sessionId?: string; userId?: string } = {};
+  for (const key of SESSION_METADATA_KEYS) {
+    const sessionId = metadataText(metadata?.[key]);
+    if (sessionId) {
+      out.sessionId = sessionId;
+      break;
+    }
+  }
+  const userId = metadataText(metadata?.[USER_METADATA_KEY]);
+  if (userId) out.userId = userId;
+  return out;
+};
+
+// Run tags LangChain and LangGraph add to mark steps (`seq:step:1`,
+// `graph:step:2`, `map:key:...`) and LangSmith's own `langsmith:*` markers.
+const INTERNAL_TAG = /^(seq:step:\d+|graph:step:\d+|map:key:.*|langsmith:.*)$/s;
+
+/**
+ * Runs LangSmith's UI hides (LangGraph's `__start__`); left out of Laminar's
+ * tree when nested, like glue runs.
+ */
+export const HIDDEN_TAG = "langsmith:hidden";
+
+/** A run's own tags, without LangChain's and LangSmith's markers. */
+export const userTags = (tags: unknown): string[] | undefined => {
+  if (!Array.isArray(tags)) return undefined;
+  const kept = [
+    ...new Set(
+      tags.filter(
+        (t): t is string => typeof t === "string" && !INTERNAL_TAG.test(t),
+      ),
+    ),
+  ];
+  return kept.length > 0 ? kept : undefined;
 };
