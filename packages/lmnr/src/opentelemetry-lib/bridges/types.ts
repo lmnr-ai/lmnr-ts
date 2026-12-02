@@ -5,7 +5,7 @@ import { type LaminarSpanProcessor } from "../tracing/processor";
  * Third-party tracing SDKs (source SDKs) whose spans Laminar can receive
  * alongside the source SDK's own backend: `Laminar.initialize({ bridges: ["langfuse"] })`.
  */
-export type LaminarBridge = "langfuse" | "langsmith";
+export type LaminarBridge = "braintrust" | "langfuse" | "langsmith";
 
 /** A key of `instrumentModules`, i.e. one Laminar auto-instrumentation. */
 export type InstrumentationKey = keyof NonNullable<
@@ -58,9 +58,10 @@ export interface Bridge {
   onFlush?(): void;
   /**
    * Called from `Laminar.shutdown()` before its final flush, so spans the
-   * bridge emits here are exported. Must not throw.
+   * bridge emits here are exported; awaited when it returns a promise.
+   * Must not throw or reject.
    */
-  onShutdown?(): void;
+  onShutdown?(): void | Promise<void>;
 }
 
 /**

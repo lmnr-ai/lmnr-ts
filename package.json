@@ -1,7 +1,7 @@
 {
   "name": "@lmnr-ai/lmnr-ts",
   "private": true,
-  "version": "0.9.9",
+  "version": "0.9.10",
   "description": "Laminar AI TypeScript SDK",
   "scripts": {
     "typecheck": "tsc",

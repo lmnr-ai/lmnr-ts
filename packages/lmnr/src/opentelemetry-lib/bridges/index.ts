@@ -2,6 +2,7 @@ import { errorMessage } from "@lmnr-ai/types";
 
 import { initializeLogger } from "../../utils";
 import { type InitializeOptions } from "../interfaces";
+import { BraintrustBridge } from "./braintrust";
 import { LangfuseBridge } from "./langfuse";
 import { LangSmithBridge } from "./langsmith";
 import {
@@ -22,6 +23,7 @@ export {
 const logger = initializeLogger();
 
 const BRIDGES = new Map<string, () => Bridge>([
+  ["braintrust", () => new BraintrustBridge()],
   ["langfuse", () => new LangfuseBridge()],
   ["langsmith", () => new LangSmithBridge()],
 ] satisfies [LaminarBridge, () => Bridge][]);
@@ -126,14 +128,18 @@ export const flushBridges = (bridges: readonly Bridge[]): void => {
   }
 };
 
-export const shutdownBridges = (bridges: readonly Bridge[]): void => {
-  for (const bridge of bridges) {
-    try {
-      bridge.onShutdown?.();
-    } catch (e) {
-      logger.debug(
-        `Laminar ${bridge.name} bridge shutdown hook failed: ${errorMessage(e)}`,
-      );
-    }
-  }
+export const shutdownBridges = async (
+  bridges: readonly Bridge[],
+): Promise<void> => {
+  await Promise.all(
+    bridges.map(async (bridge) => {
+      try {
+        await bridge.onShutdown?.();
+      } catch (e) {
+        logger.debug(
+          `Laminar ${bridge.name} bridge shutdown hook failed: ${errorMessage(e)}`,
+        );
+      }
+    }),
+  );
 };

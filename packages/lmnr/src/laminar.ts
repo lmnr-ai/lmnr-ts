@@ -217,7 +217,9 @@ export class Laminar {
    * (and `@langfuse/openai`, `@langfuse/langchain`) keep going to Langfuse unchanged
    * and are mirrored into Laminar. `"langsmith"` records every run the `langsmith`
    * SDK sends (`traceable`, its wrappers, LangChain and LangGraph) as a Laminar span,
-   * without changing what LangSmith receives. The Langfuse bridge turns on
+   * without changing what LangSmith receives. `"braintrust"` records every span the
+   * `braintrust` SDK logs to a project (`traced`, `wrapOpenAI`, `wrapAnthropic`, ...)
+   * as a Laminar span, without changing what Braintrust receives. The Langfuse bridge turns on
    * `inheritGlobalContext`. Unless `instrumentModules` is passed, Laminar's own LLM
    * provider and framework auto-instrumentations that the bridge covers are skipped so
    * calls are not traced twice.
@@ -1344,8 +1346,9 @@ export class Laminar {
       // .lmnr/debug-session.json. Idempotent — the process-exit hooks are a
       // fallback.
       getRuntime()?.emitPointer();
-      // Bridges may emit spans now (LangSmith: runs that never ended).
-      shutdownBridges(this.bridges);
+      // Bridges may emit spans now (runs / spans that never ended, and
+      // Braintrust's still-queued rows).
+      await shutdownBridges(this.bridges);
       await forceFlush();
       // The processor is not shut down (initialize() can build a new one), so
       // stop its trajectory snapshots and exit hook explicitly. This also
