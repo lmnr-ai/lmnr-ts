@@ -39,8 +39,10 @@ import {
 } from "../../tracing/attributes";
 import { getSpanProcessor, getTracerProvider } from "../../tracing/index";
 import {
+  agentAttributes,
   associationAttributes,
   exceptionAttributes,
+  finishReasonAttributes,
   inputAttributes,
   isGlueRun,
   isLangchainRun,
@@ -49,6 +51,7 @@ import {
   requestAttributes,
   responseAttributes,
   spanType,
+  toolAttributes,
   usageAttributes,
 } from "./translate";
 
@@ -128,10 +131,14 @@ interface RunNode {
   spanId: string;
   path: string[];
   idsPath: string[];
+  // Recorded by LangChain's tracer; a glue run takes its parent's
+  langchain: boolean;
 }
 
 interface OpenRun {
   node: RunNode;
+  // The root of a LangChain run tree: no parent, or one outside LangChain
+  isLangchainRoot: boolean;
   parentSpanId: string | undefined;
   parentPath: string[];
   parentIdsPath: string[];
@@ -230,6 +237,7 @@ export class LangSmithRunRecorder {
         spanId: parent.spanId,
         path: parentPath,
         idsPath: parentIdsPath,
+        langchain: parent.langchain,
       };
     } else {
       const spanId = spanIdFor(runId);
@@ -238,10 +246,12 @@ export class LangSmithRunRecorder {
         spanId,
         path: [...parentPath, name],
         idsPath: [...parentIdsPath, otelSpanIdToUUID(spanId)],
+        langchain: isLangchain,
       };
     }
     const openRun: OpenRun = {
       node,
+      isLangchainRoot: isLangchain && !parent?.langchain,
       parentSpanId,
       parentPath,
       parentIdsPath,
@@ -391,22 +401,26 @@ export class LangSmithRunRecorder {
         attributes,
         responseAttributes(outputs),
         usageAttributes(outputs, metadata),
+        finishReasonAttributes(outputs),
+      );
+    }
+    const name = String(run.name || "run");
+    if (isLangchain && runType === "chain") {
+      Object.assign(
+        attributes,
+        agentAttributes(name, runId, metadata, openRun.isLangchainRoot),
       );
     }
     Object.assign(
       attributes,
-      associationAttributes(
-        metadata,
-        run.tags,
-        !run.parent_run_id,
-        invocationParams,
-      ),
+      toolAttributes(runType, name, extra),
+      associationAttributes(metadata, run.tags),
     );
 
     const startMs = timeMs(run.start_time) ?? Date.now();
     const endMs = timeMs(run.end_time) ?? Date.now();
     this.startAndEnd(
-      String(run.name || "run"),
+      name,
       openRun,
       attributes,
       startMs,
@@ -483,7 +497,9 @@ export class LangSmithRunRecorder {
     span.setAttribute(SPAN_IDS_PATH, node.idsPath);
     if (error !== undefined) {
       // Laminar marks a span failed only by an `exception` event.
-      span.addEvent("exception", exceptionAttributes(error), endMs);
+      const exception = exceptionAttributes(error);
+      span.setAttribute("error.type", exception["exception.type"]);
+      span.addEvent("exception", exception, endMs);
       span.setStatus({
         code: SpanStatusCode.ERROR,
         message: error.split("\n", 1)[0],

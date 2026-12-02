@@ -10,6 +10,7 @@ import { Laminar } from "../../../laminar";
 import { initializeLogger, parseJson, toJson } from "../../../utils";
 import {
   ASSOCIATION_PROPERTIES_KEY,
+  AssociationProperties,
   LaminarContextManager,
 } from "../../tracing/context";
 import { getInstrumentOption } from "../../tracing/instrument-options";
@@ -22,6 +23,7 @@ import {
 import { recordSpanError, safeSetAttribute } from "../shared/utils";
 import { LLM_CALL_KEY, LlmCall } from "./llm-call";
 import {
+  HIDDEN_TAG,
   retrieverOutput,
   sanitizeMetadata,
   setChatRequest,
@@ -29,8 +31,10 @@ import {
   setRequestAttributes,
   setResponseAttributes,
   smallState,
+  threadAssociation,
+  userTags,
 } from "./span-utils";
-import { detectVendorFromClass } from "./vendor-detection";
+import { vendorOf } from "./vendor-detection";
 
 const logger = initializeLogger();
 
@@ -45,7 +49,6 @@ type Run = {
   // parent from it
   context: Context;
   children: string[];
-  requestModel?: string;
 };
 
 /**
@@ -120,26 +123,29 @@ const threadIdOf = (
     : String(threadId);
 };
 
-// LangSmith's thread keys, in the order it reads them
-const SESSION_METADATA_KEYS = ["session_id", "thread_id", "conversation_id"];
-
 /**
- * The run's thread, which becomes the Laminar session. LangSmith groups traces
- * into a thread (a conversation) by the first of these metadata keys it finds;
- * LangGraph's `thread_id` reaches the metadata from `configurable`. Same keys
- * and order as the LangSmith bridge.
+ * `ctx` with the run's thread as the session and its `user_id` as the user,
+ * each only where `ctx` has none: an inherited one (`observe({ sessionId })`,
+ * an outer run's thread) wins, as in the LangSmith bridge. The run's span,
+ * child runs, and `observe` / provider SDK spans under the run read them from
+ * this context. Spread over the existing properties, so a `tracing_level` set
+ * by `withTracingLevel` survives.
  */
-const sessionIdOf = (
+const withRunAssociation = (
+  ctx: Context,
   metadata: Record<string, any> | undefined,
-): string | undefined => {
-  for (const key of SESSION_METADATA_KEYS) {
-    const value = metadata?.[key];
-    if (typeof value === "number" && Number.isFinite(value)) {
-      return String(value);
-    }
-    if (typeof value === "string" && value) return value;
-  }
-  return undefined;
+): Context => {
+  const { sessionId, userId } = threadAssociation(metadata);
+  const current =
+    (ctx.getValue(ASSOCIATION_PROPERTIES_KEY) as
+      | AssociationProperties
+      | undefined) ?? {};
+  const added: AssociationProperties = {};
+  if (sessionId && !current.sessionId) added.sessionId = sessionId;
+  if (userId && !current.userId) added.userId = userId;
+  return Object.keys(added).length > 0
+    ? ctx.setValue(ASSOCIATION_PROPERTIES_KEY, { ...current, ...added })
+    : ctx;
 };
 
 /**
@@ -219,11 +225,14 @@ export class LaminarCallbackHandler {
       const isRoot =
         !parentRunId ||
         (!this.runs.has(parentRunId) && !this.handedOff.has(parentRunId));
-      // A nested glue run gets no span; its children nest under its parent.
-      // A root one is kept, or each step of a bare `chain.invoke()` would
-      // start a trace of its own.
-      if (!isRoot && isGlueRun(chain, name)) {
-        this.startRun(runId, parentRunId, name, { skip: true });
+      // A nested glue or hidden run (LangGraph's `__start__`) gets no span;
+      // its children nest under its parent. A root one is kept, or each step
+      // of a bare `chain.invoke()` would start a trace of its own.
+      if (
+        !isRoot &&
+        (isGlueRun(chain, name) || (tags ?? []).includes(HIDDEN_TAG))
+      ) {
+        this.startRun(runId, parentRunId, name, { skip: true, metadata });
         return;
       }
       const attributes: Record<string, string> = {};
@@ -324,20 +333,10 @@ export class LaminarCallbackHandler {
       try {
         const run = this.runs.get(runId);
         if (run?.span) {
-          setResponseAttributes(
-            run.span,
-            output,
-            run.requestModel,
-            this.traceContent,
-          );
+          setResponseAttributes(run.span, output, this.traceContent);
         } else {
-          this.recordUnrecordedHandoff(runId, (span, requestModel) =>
-            setResponseAttributes(
-              span,
-              output,
-              requestModel,
-              this.traceContent,
-            ),
+          this.recordUnrecordedHandoff(runId, (span) =>
+            setResponseAttributes(span, output, this.traceContent),
           );
         }
       } finally {
@@ -480,18 +479,12 @@ export class LaminarCallbackHandler {
       return undefined;
     }
 
-    const parentContext = this.parentContext(parentRunId);
-    // A session the run inherits (`observe({ sessionId })`, an outer run's
-    // thread) wins over the run's own, as it does in the LangSmith bridge.
-    // Passed explicitly: `Laminar.startSpan` reads association properties
-    // from the active context, not from the one it is given. The run's
-    // context gets the session from the span, so child runs and provider SDK
-    // spans under this run join the session too.
-    const inherited = (
-      parentContext.getValue(ASSOCIATION_PROPERTIES_KEY) as
-        | { sessionId?: string }
-        | undefined
-    )?.sessionId;
+    // A skipped run's context carries its thread too: code in its body and
+    // handed-off calls under it run in it
+    const parentContext = withRunAssociation(
+      this.parentContext(parentRunId),
+      metadata,
+    );
     const span = skip
       ? undefined
       : this.startSpan(name, spanType, parentContext, {
@@ -499,7 +492,6 @@ export class LaminarCallbackHandler {
           tags,
           metadata,
           startTime,
-          sessionId: inherited ?? sessionIdOf(metadata),
         });
     const run: Run = {
       span,
@@ -533,28 +525,24 @@ export class LaminarCallbackHandler {
       tags,
       metadata,
       startTime,
-      sessionId,
     }: {
       attributes?: Record<string, string>;
       tags?: string[];
       metadata?: Record<string, any>;
       startTime?: HrTime;
-      sessionId?: string;
     },
   ): LaminarSpan {
+    // Session and user come from `parentContext` (`withRunAssociation`)
     const span = Laminar.startSpan({
       name,
       spanType,
       context: parentContext,
       startTime,
-      sessionId,
+      tags: userTags(tags),
     }) as LaminarSpan;
     span.setAttributes(instrumentationScopeAttributes(CORE_PACKAGE));
     if (attributes) {
       span.setAttributes(attributes);
-    }
-    if (tags && tags.length > 0) {
-      span.setAttribute("langchain.tags", tags);
     }
     if (getInstrumentOption("langchain", "recordMetadata")) {
       const sanitized = sanitizeMetadata(metadata);
@@ -591,7 +579,7 @@ export class LaminarCallbackHandler {
       // provider-specific attributes, as the LLM span. Keep what is needed to
       // record it here instead if it turns out it did not.
       this.handedOff.set(runId, {
-        context: this.parentContext(parentRunId),
+        context: withRunAssociation(this.parentContext(parentRunId), metadata),
         call,
         name,
         operation,
@@ -614,14 +602,13 @@ export class LaminarCallbackHandler {
       llmSpanName(name, operation),
       {
         spanType: "LLM",
-        attributes: llmAttributes(llm, operation),
+        attributes: llmAttributes(llm, operation, metadata),
         tags,
         metadata,
       },
     );
     if (!span) return;
-    const run = this.runs.get(runId)!;
-    run.requestModel = this.setLlmRequest(span, {
+    this.setLlmRequest(span, {
       serialized: llm,
       input,
       operation,
@@ -645,8 +632,8 @@ export class LaminarCallbackHandler {
       extraParams?: Record<string, any>;
       metadata?: Record<string, any>;
     },
-  ): string | undefined {
-    const requestModel = setRequestAttributes(
+  ): void {
+    setRequestAttributes(
       span,
       serialized,
       metadata,
@@ -658,7 +645,6 @@ export class LaminarCallbackHandler {
     } else {
       setCompletionRequest(span, input, this.traceContent);
     }
-    return requestModel;
   }
 
   /**
@@ -668,7 +654,7 @@ export class LaminarCallbackHandler {
    */
   private recordUnrecordedHandoff(
     runId: string,
-    finish: (span: LaminarSpan, requestModel: string | undefined) => void,
+    finish: (span: LaminarSpan) => void,
   ): void {
     const pending = this.handedOff.get(runId);
     if (!pending || pending.call.recorded) return;
@@ -677,15 +663,19 @@ export class LaminarCallbackHandler {
       "LLM",
       pending.context,
       {
-        attributes: llmAttributes(pending.serialized, pending.operation),
+        attributes: llmAttributes(
+          pending.serialized,
+          pending.operation,
+          pending.metadata,
+        ),
         tags: pending.tags,
         metadata: pending.metadata,
         startTime: pending.startTime,
       },
     );
     try {
-      const requestModel = this.setLlmRequest(span, pending);
-      finish(span, requestModel);
+      this.setLlmRequest(span, pending);
+      finish(span);
     } finally {
       span.end();
     }
@@ -783,8 +773,9 @@ const llmSpanName = (
 const llmAttributes = (
   serialized: any,
   operation: "chat" | "text_completion",
+  metadata: Record<string, any> | undefined,
 ): Record<string, string> => {
-  const vendor = detectVendorFromClass(className(serialized));
+  const vendor = vendorOf(metadata, className(serialized));
   return {
     "gen_ai.operation.name": operation,
     "gen_ai.system": vendor,

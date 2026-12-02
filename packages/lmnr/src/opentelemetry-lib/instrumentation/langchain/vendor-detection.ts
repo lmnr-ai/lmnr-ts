@@ -25,7 +25,7 @@ const VENDOR_RULES: [patterns: string[], vendor: string][] = [
  * Map a LangChain model class name (e.g. `ChatOpenAI`) onto the
  * `gen_ai.system` vendor string, or `"langchain"` when unknown.
  */
-export const detectVendorFromClass = (className?: string): string => {
+const detectVendorFromClass = (className?: string): string => {
   if (!className) {
     return DEFAULT_VENDOR;
   }
@@ -36,4 +36,30 @@ export const detectVendorFromClass = (className?: string): string => {
     }
   }
   return DEFAULT_VENDOR;
+};
+
+// LangChain's `ls_provider` values that differ from the provider names in
+// Laminar's model prices.
+export const LS_PROVIDER_ALIASES: Record<string, string> = {
+  amazon_bedrock: "bedrock",
+  google_vertexai: "vertex_ai",
+  google_genai: "gemini",
+};
+
+/**
+ * The `gen_ai.system` vendor of a LangChain model call: the `ls_provider` its
+ * metadata carries (what LangSmith's cost tracking reads, and the LangSmith
+ * bridge), else a guess from the model's class name. `ls_provider` keys
+ * Laminar's prices; the class guess gives dotted names (`aws.bedrock`) that
+ * app-server's cost lookup cuts at the first dot.
+ */
+export const vendorOf = (
+  metadata: Record<string, any> | undefined,
+  className?: string,
+): string => {
+  const lsProvider = metadata?.ls_provider;
+  if (typeof lsProvider === "string" && lsProvider) {
+    return LS_PROVIDER_ALIASES[lsProvider] ?? lsProvider;
+  }
+  return detectVendorFromClass(className);
 };
