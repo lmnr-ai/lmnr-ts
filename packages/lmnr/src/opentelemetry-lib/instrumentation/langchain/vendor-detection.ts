@@ -21,6 +21,23 @@ const VENDOR_RULES: [patterns: string[], vendor: string][] = [
   [["mistral"], "mistral_ai"],
 ];
 
+/**
+ * Map a LangChain model class name (e.g. `ChatOpenAI`) onto the
+ * `gen_ai.system` vendor string, or `"langchain"` when unknown.
+ */
+const detectVendorFromClass = (className?: string): string => {
+  if (!className) {
+    return DEFAULT_VENDOR;
+  }
+  const lower = className.toLowerCase();
+  for (const [patterns, vendor] of VENDOR_RULES) {
+    if (patterns.some((pattern) => lower.includes(pattern))) {
+      return vendor;
+    }
+  }
+  return DEFAULT_VENDOR;
+};
+
 // LangChain's `ls_provider` values that differ from the provider names in
 // Laminar's model prices.
 export const LS_PROVIDER_ALIASES: Record<string, string> = {
@@ -45,21 +62,4 @@ export const vendorOf = (
     return LS_PROVIDER_ALIASES[lsProvider] ?? lsProvider;
   }
   return detectVendorFromClass(className);
-};
-
-/**
- * Map a LangChain model class name (e.g. `ChatOpenAI`) onto the
- * `gen_ai.system` vendor string, or `"langchain"` when unknown.
- */
-export const detectVendorFromClass = (className?: string): string => {
-  if (!className) {
-    return DEFAULT_VENDOR;
-  }
-  const lower = className.toLowerCase();
-  for (const [patterns, vendor] of VENDOR_RULES) {
-    if (patterns.some((pattern) => lower.includes(pattern))) {
-      return vendor;
-    }
-  }
-  return DEFAULT_VENDOR;
 };

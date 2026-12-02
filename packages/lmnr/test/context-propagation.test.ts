@@ -8,7 +8,13 @@ import {
   type ReadableSpan,
 } from "@opentelemetry/sdk-trace";
 
-import { getTracer, Laminar, observe } from "../src/index";
+import {
+  getTracer,
+  Laminar,
+  observe,
+  TracingLevel,
+  withTracingLevel,
+} from "../src/index";
 import {
   _resetConfiguration,
   initializeTracing,
@@ -266,6 +272,32 @@ void describe("association properties", () => {
     for (const name of ["span", "otel"]) {
       const span = exporter.getFinishedSpans().find((s) => s.name === name)!;
       assert.strictEqual(span.attributes[SESSION], "active-session");
+    }
+  });
+
+  void it("takes the tracing level from the active context, not the passed one", () => {
+    // A context rebuilt from a span (`setAssociationProperties`) defaults its
+    // tracing level to ALL, which must not override an enclosing
+    // `withTracingLevel` (Bugbot, PR #392)
+    const ctx = ROOT_CONTEXT.setValue(ASSOCIATION_PROPERTIES_KEY, {
+      sessionId: "passed-session",
+      tracingLevel: TracingLevel.ALL,
+    });
+    withTracingLevel(TracingLevel.META_ONLY, () =>
+      observe({ name: "outer" }, () => {
+        Laminar.startSpan({ name: "span", context: ctx }).end();
+        getTracer().startSpan("otel", {}, ctx).end();
+      }),
+    );
+
+    for (const name of ["span", "otel"]) {
+      const span = exporter.getFinishedSpans().find((s) => s.name === name)!;
+      assert.strictEqual(
+        span.attributes["lmnr.internal.tracing_level"],
+        TracingLevel.META_ONLY,
+        name,
+      );
+      assert.strictEqual(span.attributes[SESSION], "passed-session");
     }
   });
 });
