@@ -7,6 +7,10 @@
  * - `beforeExit`: nothing keeps the event loop alive (Braintrust's API is a
  *   `fetch` implementation, not a server), so it empties.
  * - `signal`: a long timer keeps the loop alive; the parent sends SIGINT.
+ * - `completed`: like `beforeExit`, but every span ended, so only
+ *   Braintrust's exit flush produces spans.
+ * - `two-bridges`: like `signal`, with the LangSmith bridge installed too,
+ *   whose exit hooks share the signal listener.
  *
  * Writes `ready` once the spans are open, and `exported <name> <incomplete>`
  * per span the exporter received (after a delay, so the line only appears if
@@ -29,7 +33,8 @@ const write = (line: string) => writeSync(1, `${line}\n`);
 
 Laminar.initialize({
   projectApiKey: "test",
-  bridges: ["braintrust"],
+  bridges:
+    mode === "two-bridges" ? ["braintrust", "langsmith"] : ["braintrust"],
   spanProcessor: new LaminarSpanProcessor({
     // Batched, as by default: spans wait in the buffer until a flush.
     disableBatch: false,
@@ -58,6 +63,9 @@ const logger = initLogger({
 
 const agent = logger.startSpan({ name: "agent", event: { input: "plan" } });
 agent.startSpan({ name: "lookup", type: "tool" }).end();
-agent.startSpan({ name: "stuck", type: "tool" });
-if (mode === "signal") setTimeout(() => undefined, 60_000);
+if (mode === "completed") agent.end();
+else agent.startSpan({ name: "stuck", type: "tool" });
+if (mode === "signal" || mode === "two-bridges") {
+  setTimeout(() => undefined, 60_000);
+}
 write("ready");

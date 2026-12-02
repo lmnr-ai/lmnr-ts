@@ -888,6 +888,29 @@ void describe("Braintrust bridge (live)", () => {
     assert.strictEqual(lmSpans().length, 3);
   });
 
+  void it("flushes Braintrust's queued rows at shutdown", async () => {
+    initLaminar();
+    const { fake } = track(await newLogger());
+    const agent = startSpan({ name: "agent", event: { input: "plan" } });
+    agent.startSpan({ name: "lookup", type: "tool" }).end();
+    agent.end();
+    // Still in Braintrust's queue (`BRAINTRUST_FLUSH_DELAY_MS` is raised).
+    assert.deepStrictEqual(lmSpans(), []);
+
+    await Laminar.shutdown();
+    assert.deepStrictEqual(
+      lmSpans()
+        .map((s) => s.name)
+        .sort(),
+      ["agent", "lookup"],
+    );
+    assert.strictEqual(
+      byName("agent").attributes["braintrust.span.incomplete"],
+      undefined,
+    );
+    assert.ok(fake.uploads().some((r) => r.path === "/logs3"));
+  });
+
   void it("restores Braintrust's logger and state slot on shutdown", async () => {
     const { logger } = track(await newLogger());
     const global = globalThis as unknown as Record<symbol, any>;
@@ -988,6 +1011,21 @@ void describe("Braintrust bridge process exit", () => {
 
   void it("does the same on SIGINT, then exits by the signal", async () => {
     const result = await runChild("signal", "SIGINT");
+    assert.deepStrictEqual(result.lines, expected);
+    assert.strictEqual(result.signal, "SIGINT");
+  });
+
+  void it("exports spans Braintrust's exit flush finished when none is left open", async () => {
+    const { lines, code } = await runChild("completed");
+    assert.deepStrictEqual(lines.sort(), [
+      "exported agent false",
+      "exported lookup false",
+    ]);
+    assert.strictEqual(code, 0);
+  });
+
+  void it("exits on SIGINT with another bridge's exit hooks installed too", async () => {
+    const result = await runChild("two-bridges", "SIGINT");
     assert.deepStrictEqual(result.lines, expected);
     assert.strictEqual(result.signal, "SIGINT");
   });

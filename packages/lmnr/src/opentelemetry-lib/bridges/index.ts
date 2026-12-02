@@ -128,14 +128,18 @@ export const flushBridges = (bridges: readonly Bridge[]): void => {
   }
 };
 
-export const shutdownBridges = (bridges: readonly Bridge[]): void => {
-  for (const bridge of bridges) {
-    try {
-      bridge.onShutdown?.();
-    } catch (e) {
-      logger.debug(
-        `Laminar ${bridge.name} bridge shutdown hook failed: ${errorMessage(e)}`,
-      );
-    }
-  }
+export const shutdownBridges = async (
+  bridges: readonly Bridge[],
+): Promise<void> => {
+  await Promise.all(
+    bridges.map(async (bridge) => {
+      try {
+        await bridge.onShutdown?.();
+      } catch (e) {
+        logger.debug(
+          `Laminar ${bridge.name} bridge shutdown hook failed: ${errorMessage(e)}`,
+        );
+      }
+    }),
+  );
 };

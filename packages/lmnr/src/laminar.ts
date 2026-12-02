@@ -1356,8 +1356,9 @@ export class Laminar {
       // .lmnr/debug-session.json. Idempotent — the process-exit hooks are a
       // fallback.
       getRuntime()?.emitPointer();
-      // Bridges may emit spans now (LangSmith: runs that never ended).
-      shutdownBridges(this.bridges);
+      // Bridges may emit spans now (runs / spans that never ended, and
+      // Braintrust's still-queued rows).
+      await shutdownBridges(this.bridges);
       await forceFlush();
       // The processor is not shut down (initialize() can build a new one), so
       // stop its trajectory snapshots and exit hook explicitly. This also

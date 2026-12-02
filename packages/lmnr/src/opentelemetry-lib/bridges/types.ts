@@ -58,9 +58,10 @@ export interface Bridge {
   onFlush?(): void;
   /**
    * Called from `Laminar.shutdown()` before its final flush, so spans the
-   * bridge emits here are exported. Must not throw.
+   * bridge emits here are exported; awaited when it returns a promise.
+   * Must not throw or reject.
    */
-  onShutdown?(): void;
+  onShutdown?(): void | Promise<void>;
 }
 
 /**
