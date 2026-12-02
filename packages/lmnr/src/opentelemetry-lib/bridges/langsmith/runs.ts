@@ -38,6 +38,7 @@ import {
   SPAN_TYPE,
 } from "../../tracing/attributes";
 import { getSpanProcessor, getTracerProvider } from "../../tracing/index";
+import { fnv1a64 } from "../shared/ids";
 import {
   agentAttributes,
   associationAttributes,
@@ -71,9 +72,6 @@ const LANGSMITH_RUN_INCOMPLETE = "langsmith.run.incomplete";
 const MAX_OPEN_RUNS = 10_000;
 const MAX_FINISHED_RUNS = 10_000;
 
-const FNV_OFFSET = 0xcbf29ce484222325n;
-const FNV_PRIME = 0x100000001b3n;
-const MASK_64 = 0xffffffffffffffffn;
 const UUID =
   /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/;
 
@@ -85,13 +83,7 @@ type Attrs = Record<string, AttributeValue>;
  * lmnr-python's `span_id_for` (cross-language vectors in
  * `test/langsmith-bridge.test.ts`).
  */
-export const spanIdFor = (runId: string): string => {
-  let value = FNV_OFFSET;
-  for (const byte of Buffer.from(String(runId).toLowerCase(), "utf8")) {
-    value = ((value ^ BigInt(byte)) * FNV_PRIME) & MASK_64;
-  }
-  return (value || 1n).toString(16).padStart(16, "0");
-};
+export const spanIdFor = (runId: string): string => fnv1a64(runId);
 
 /** A LangSmith trace UUID as a 128-bit OTel trace id (32 hex chars). */
 export const traceIdFor = (traceUuid: string): string => {

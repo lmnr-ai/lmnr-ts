@@ -2,6 +2,7 @@ import { errorMessage } from "@lmnr-ai/types";
 
 import { initializeLogger } from "../../utils";
 import { type InitializeOptions } from "../interfaces";
+import { BraintrustBridge } from "./braintrust";
 import { LangfuseBridge } from "./langfuse";
 import { LangSmithBridge } from "./langsmith";
 import {
@@ -22,6 +23,7 @@ export {
 const logger = initializeLogger();
 
 const BRIDGES = new Map<string, () => Bridge>([
+  ["braintrust", () => new BraintrustBridge()],
   ["langfuse", () => new LangfuseBridge()],
   ["langsmith", () => new LangSmithBridge()],
 ] satisfies [LaminarBridge, () => Bridge][]);
