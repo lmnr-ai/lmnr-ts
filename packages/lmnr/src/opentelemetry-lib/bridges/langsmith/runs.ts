@@ -29,7 +29,6 @@ import {
 
 import { initializeLogger, otelSpanIdToUUID } from "../../../utils";
 import {
-  LaminarAttributes,
   PARENT_SPAN_IDS_PATH,
   PARENT_SPAN_PATH,
   SPAN_BRIDGE_NAME,
@@ -404,14 +403,6 @@ export class LangSmithRunRecorder {
         usageAttributes(outputs, metadata),
         finishReasonAttributes(outputs),
       );
-      // As the LangChain instrumentation: each model falls back to the other
-      const requestModel = attributes[LaminarAttributes.REQUEST_MODEL];
-      const responseModel = attributes[LaminarAttributes.RESPONSE_MODEL];
-      if (responseModel === undefined && requestModel !== undefined) {
-        attributes[LaminarAttributes.RESPONSE_MODEL] = requestModel;
-      } else if (requestModel === undefined && responseModel !== undefined) {
-        attributes[LaminarAttributes.REQUEST_MODEL] = responseModel;
-      }
     }
     const name = String(run.name || "run");
     if (isLangchain && runType === "chain") {

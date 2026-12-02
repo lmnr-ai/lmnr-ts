@@ -49,7 +49,6 @@ type Run = {
   // parent from it
   context: Context;
   children: string[];
-  requestModel?: string;
 };
 
 /**
@@ -334,20 +333,10 @@ export class LaminarCallbackHandler {
       try {
         const run = this.runs.get(runId);
         if (run?.span) {
-          setResponseAttributes(
-            run.span,
-            output,
-            run.requestModel,
-            this.traceContent,
-          );
+          setResponseAttributes(run.span, output, this.traceContent);
         } else {
-          this.recordUnrecordedHandoff(runId, (span, requestModel) =>
-            setResponseAttributes(
-              span,
-              output,
-              requestModel,
-              this.traceContent,
-            ),
+          this.recordUnrecordedHandoff(runId, (span) =>
+            setResponseAttributes(span, output, this.traceContent),
           );
         }
       } finally {
@@ -619,8 +608,7 @@ export class LaminarCallbackHandler {
       },
     );
     if (!span) return;
-    const run = this.runs.get(runId)!;
-    run.requestModel = this.setLlmRequest(span, {
+    this.setLlmRequest(span, {
       serialized: llm,
       input,
       operation,
@@ -644,8 +632,8 @@ export class LaminarCallbackHandler {
       extraParams?: Record<string, any>;
       metadata?: Record<string, any>;
     },
-  ): string | undefined {
-    const requestModel = setRequestAttributes(
+  ): void {
+    setRequestAttributes(
       span,
       serialized,
       metadata,
@@ -657,7 +645,6 @@ export class LaminarCallbackHandler {
     } else {
       setCompletionRequest(span, input, this.traceContent);
     }
-    return requestModel;
   }
 
   /**
@@ -667,7 +654,7 @@ export class LaminarCallbackHandler {
    */
   private recordUnrecordedHandoff(
     runId: string,
-    finish: (span: LaminarSpan, requestModel: string | undefined) => void,
+    finish: (span: LaminarSpan) => void,
   ): void {
     const pending = this.handedOff.get(runId);
     if (!pending || pending.call.recorded) return;
@@ -687,8 +674,8 @@ export class LaminarCallbackHandler {
       },
     );
     try {
-      const requestModel = this.setLlmRequest(span, pending);
-      finish(span, requestModel);
+      this.setLlmRequest(span, pending);
+      finish(span);
     } finally {
       span.end();
     }

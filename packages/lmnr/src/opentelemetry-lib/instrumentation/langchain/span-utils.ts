@@ -173,7 +173,7 @@ const firstModel = (...sources: Record<string, any>[]): string | undefined => {
 };
 
 /**
- * Record the request model and sampling params. Returns the request model.
+ * Record the request model and sampling params.
  */
 export const setRequestAttributes = (
   span: LaminarSpan,
@@ -181,7 +181,7 @@ export const setRequestAttributes = (
   metadata: Record<string, any> | undefined,
   extraParams: Record<string, any> | undefined,
   traceContent: boolean,
-): string | undefined => {
+): void => {
   const invocationParams = asRecord(extraParams?.invocation_params);
   // Some integrations nest the provider params one level deeper
   const nested = asRecord(invocationParams.params);
@@ -238,8 +238,6 @@ export const setRequestAttributes = (
     });
     safeSetAttribute(span, GEN_AI_TOOL_DEFINITIONS, toJson(definitions));
   }
-
-  return model;
 };
 
 export const setChatRequest = (
@@ -398,14 +396,10 @@ const finishReasonOf = (generation: any): string | undefined => {
 export const setResponseAttributes = (
   span: LaminarSpan,
   response: any,
-  requestModel: string | undefined,
   traceContent: boolean,
 ): void => {
   const { model, id } = responseModelAndId(response);
-  safeSetAttribute(span, "gen_ai.response.model", model ?? requestModel);
-  if (requestModel === undefined) {
-    safeSetAttribute(span, "gen_ai.request.model", model);
-  }
+  safeSetAttribute(span, "gen_ai.response.model", model);
   safeSetAttribute(span, "gen_ai.response.id", id);
   setUsage(span, response);
 

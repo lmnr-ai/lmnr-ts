@@ -7,6 +7,7 @@ import * as CallbackManagerModule from "@langchain/core/callbacks/manager";
 import { Document } from "@langchain/core/documents";
 import * as ChatModelsModule from "@langchain/core/language_models/chat_models";
 import * as LlmsModule from "@langchain/core/language_models/llms";
+import { AIMessage } from "@langchain/core/messages";
 import { BaseRetriever } from "@langchain/core/retrievers";
 import { RunnableLambda, RunnableSequence } from "@langchain/core/runnables";
 import * as SingletonsModule from "@langchain/core/singletons";
@@ -867,6 +868,31 @@ void describe("LangChain instrumentation", () => {
     // `bedrock`, the provider Laminar's prices use, not `aws.bedrock`
     assert.strictEqual(span.attributes["gen_ai.system"], "bedrock");
     assert.strictEqual(span.attributes["gen_ai.provider.name"], "bedrock");
+  });
+
+  void it("never fills one of request and response model from the other", async () => {
+    class RequestModelOnly extends FakeListChatModel {
+      getLsParams(options: any) {
+        return { ...super.getLsParams(options), ls_model_name: "asked-for" };
+      }
+    }
+    class ResponseModelOnly extends FakeListChatModel {
+      async _generate() {
+        const message = new AIMessage({
+          content: "ok",
+          response_metadata: { model_name: "served" },
+        });
+        return { generations: [{ text: "ok", message }] };
+      }
+    }
+    await new RequestModelOnly({ responses: ["ok"] }).invoke("hi");
+    await new ResponseModelOnly({ responses: ["ok"] }).invoke("hi");
+
+    const [request, response] = exporter.getFinishedSpans();
+    assert.strictEqual(request.attributes["gen_ai.request.model"], "asked-for");
+    assert.strictEqual(request.attributes["gen_ai.response.model"], undefined);
+    assert.strictEqual(response.attributes["gen_ai.request.model"], undefined);
+    assert.strictEqual(response.attributes["gen_ai.response.model"], "served");
   });
 
   void it("skips nested runs LangSmith hides, and keeps a root one", async () => {

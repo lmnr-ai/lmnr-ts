@@ -783,9 +783,11 @@ void describe("LangSmith bridge fixtures (langsmith 0.14.0)", () => {
     assert.strictEqual(tool.attributes["gen_ai.tool.call.id"], "call_1");
     assert.strictEqual(tool.attributes["error.type"], "Error");
 
-    // No model in the response: the request's, as the instrumentation does
+    // No model in the response: none recorded (the request's doesn't stand
+    // in), as the instrumentation does
     const llm = byName("ChatOpenAI", spans);
-    assert.strictEqual(llm.attributes["gen_ai.response.model"], "gpt-4o-mini");
+    assert.strictEqual(llm.attributes["gen_ai.request.model"], "gpt-4o-mini");
+    assert.strictEqual(llm.attributes["gen_ai.response.model"], undefined);
   });
 
   void it("reparents children of glue runs", () => {
