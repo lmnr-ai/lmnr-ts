@@ -116,16 +116,17 @@ const isProjectLog = (row: Json): boolean =>
  * a Responses call returns: the call the model asked for, which the app runs
  * itself (its own traced tool, if any). It has no output, and the LLM span's
  * output already holds the call, so it isn't bridged. Spans for tools the
- * provider runs (web search, MCP, ...) have output and are. Python's wrapper
- * logs these; JS 4.0.0's `wrapOpenAI` doesn't, and its OpenAI Agents API
- * instrumentation sets `tool_type: "function_call"` with the call's output
- * (no output only when the call failed). Same as lmnr-python's
- * `is_function_call_marker`.
+ * provider runs (web search, MCP, ...) have output and are, and so are
+ * failed calls (with an error). Python's wrapper logs these; JS 4.0.0's
+ * `wrapOpenAI` doesn't, and its OpenAI Agents API instrumentation sets
+ * `tool_type: "function_call"` with the call's output or error. Same as
+ * lmnr-python's `is_function_call_marker`.
  */
 const isFunctionCallMarker = (row: Json): boolean =>
   asObject(row.span_attributes).type === "tool" &&
   asObject(row.metadata).tool_type === "function_call" &&
-  (row.output === undefined || row.output === null);
+  (row.output === undefined || row.output === null) &&
+  (row.error === undefined || row.error === null);
 
 const asObject = (value: unknown): Json =>
   typeof value === "object" && value !== null && !Array.isArray(value)
