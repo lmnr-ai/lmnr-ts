@@ -47,6 +47,8 @@ const Anthropic = createRequire(require.resolve("@langchain/anthropic"))(
   "@anthropic-ai/sdk",
 );
 
+const SESSION_ID = "lmnr.association.properties.session_id";
+
 const LANGCHAIN_MODULES = {
   callbackManagerModule: CallbackManagerModule,
   singletonsModule: SingletonsModule,
@@ -702,6 +704,96 @@ void describe("LangChain instrumentation", () => {
     const second = findSpan(spans, "execute_task second");
     assert.strictEqual(parentOf(second, spans), root);
     assert.strictEqual(parentOf(findSpan(spans, "in_node"), spans), second);
+  });
+
+  void it("makes the LangGraph thread the session", async () => {
+    // A thread is a conversation: each invocation is a trace, and LangSmith
+    // groups them into a thread, as the LangSmith bridge does
+    const model = chatOpenAI();
+    const State = Annotation.Root({ value: Annotation<string> });
+    const graph = new StateGraph(State)
+      .addNode("call_model", async (state) => {
+        await observe({ name: "in_node" }, async () => undefined);
+        const reply = await model.invoke(state.value);
+        return { value: reply.content as string };
+      })
+      .addEdge(START, "call_model")
+      .addEdge("call_model", END)
+      .compile();
+
+    for (let i = 0; i < 2; i++) {
+      await graph.invoke(
+        { value: "Hi" },
+        { configurable: { thread_id: "thread-1" } },
+      );
+    }
+
+    const spans = exporter.getFinishedSpans();
+    assert.strictEqual(
+      new Set(spans.map((s) => s.spanContext().traceId)).size,
+      2,
+    );
+    // Provider and observe spans under the graph join the session too
+    assert.deepStrictEqual([...new Set(spans.map((s) => s.name))].sort(), [
+      "LangGraph.workflow",
+      "execute_task __start__",
+      "execute_task call_model",
+      "in_node",
+      "openai.chat",
+    ]);
+    assert.deepStrictEqual(
+      new Set(spans.map((s) => s.attributes[SESSION_ID])),
+      new Set(["thread-1"]),
+    );
+  });
+
+  for (const key of ["session_id", "thread_id", "conversation_id"]) {
+    void it(`makes ${key} metadata the session`, async () => {
+      const chain = RunnableLambda.from((x: string) => x)
+        .withConfig({ runName: "step" })
+        .pipe(RunnableLambda.from((x: string) => x));
+      await chain.invoke("hi", { metadata: { [key]: "thread-1" } });
+
+      const spans = exporter.getFinishedSpans();
+      assert.deepStrictEqual(spans.map((s) => s.name).sort(), [
+        "RunnableSequence.workflow",
+        "execute_task step",
+      ]);
+      for (const span of spans) {
+        assert.strictEqual(span.attributes[SESSION_ID], "thread-1");
+      }
+    });
+  }
+
+  void it("reads LangSmith's thread keys in order", async () => {
+    await RunnableLambda.from((x: string) => x).invoke("hi", {
+      metadata: { conversation_id: "c", thread_id: "t", session_id: "s" },
+    });
+
+    const spans = exporter.getFinishedSpans();
+    assert.strictEqual(spans.length, 1);
+    assert.strictEqual(spans[0].attributes[SESSION_ID], "s");
+  });
+
+  void it("keeps an enclosing session over the thread", async () => {
+    const model = new FakeListChatModel({ responses: ["ok"] });
+    await observe({ name: "outer", sessionId: "outer-session" }, () =>
+      model.invoke("hi", { metadata: { thread_id: "thread-1" } }),
+    );
+
+    const spans = exporter.getFinishedSpans();
+    assert.strictEqual(spans.length, 2);
+    for (const span of spans) {
+      assert.strictEqual(span.attributes[SESSION_ID], "outer-session");
+    }
+  });
+
+  void it("sets no session without a thread", async () => {
+    await RunnableLambda.from((x: string) => x).invoke("hi");
+
+    const spans = exporter.getFinishedSpans();
+    assert.strictEqual(spans.length, 1);
+    assert.strictEqual(spans[0].attributes[SESSION_ID], undefined);
   });
 
   void it("records no LangGraph topology when recordGraph is off", async (t) => {
