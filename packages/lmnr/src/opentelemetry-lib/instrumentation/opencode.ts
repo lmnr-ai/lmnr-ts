@@ -10,8 +10,9 @@ export class OpencodeInstrumentation extends LaminarInstrumentation {
   }
 
   /**
-   * Manual instrumentation accepts the `OpencodeClient` class or the module
-   * object.
+   * Manual instrumentation accepts, for V1, the `@opencode-ai/sdk` module
+   * object or its `OpencodeClient` class, and for V2, the `@opencode/client`
+   * module object or its `OpenCode` export.
    */
   protected modules(): InstrumentedModule[] {
     return [
@@ -30,6 +31,36 @@ export class OpencodeInstrumentation extends LaminarInstrumentation {
         },
         accepts: (input) =>
           Boolean(input?.OpencodeClient) || typeof input === "function",
+      },
+      {
+        // Before 2.0.9 `OpenCode` is an ES module namespace, whose `make`
+        // can't be replaced.
+        name: "@opencode/client",
+        supportedVersions: [">=2.0.9"],
+        patch: (moduleExports) => {
+          // `OpenCode` is a plain object here, and V2 clients are plain
+          // objects built by `make`, so there is no prototype to patch.
+          this.wrapMethod(
+            moduleExports.OpenCode,
+            "make",
+            (patched) =>
+              function (this: any, ...args: any[]) {
+                const client = patched.original.apply(this, args);
+                patched.instrumentation.wrapMethod(
+                  client?.session,
+                  "prompt",
+                  ({ original }) => wrapPromptV2(original),
+                );
+                return client;
+              },
+          );
+        },
+        unpatch: (moduleExports) => {
+          this.unwrapMethod(moduleExports.OpenCode, "make");
+        },
+        // `OpenCode.OpenCode` is `OpenCode` itself, so both the module and
+        // the `OpenCode` export match.
+        accepts: (input) => typeof input?.OpenCode?.make === "function",
       },
     ];
   }
@@ -98,4 +129,32 @@ const wrapPrompt = (
       }
     }
     return original.apply(this, args);
+  };
+
+// V2 prompts carry metadata, which the Laminar plugin reads in its `prompt`
+// hook. A context the caller already set is kept.
+const wrapPromptV2 = (
+  original: (...args: any[]) => any,
+): ((...args: any[]) => any) =>
+  function (this: any, input: any, ...rest: any[]) {
+    if (!input || input.metadata?.lmnrSpanContext !== undefined) {
+      return original.call(this, input, ...rest);
+    }
+    const serializedContext = Laminar.serializeLaminarSpanContext();
+    if (!serializedContext) {
+      diag.debug(
+        "OpencodeInstrumentation: no active Laminar span context to " +
+          "propagate. Opencode-side spans will start a new trace " +
+          "instead of being children of the caller's span.",
+      );
+      return original.call(this, input, ...rest);
+    }
+    return original.call(
+      this,
+      {
+        ...input,
+        metadata: { ...input.metadata, lmnrSpanContext: serializedContext },
+      },
+      ...rest,
+    );
   };

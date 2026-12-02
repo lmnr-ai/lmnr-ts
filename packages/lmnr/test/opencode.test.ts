@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 
 import { context, trace } from "@opentelemetry/api";
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
@@ -12,6 +12,7 @@ import {
   initializeTracing,
 } from "../src/opentelemetry-lib/configuration";
 import { OpencodeInstrumentation } from "../src/opentelemetry-lib/instrumentation/opencode";
+import { otelTraceIdToUUID } from "../src/utils";
 
 // Minimal mock of the @opencode-ai/sdk Session class structure.
 // This mirrors how the real SDK's Session class works: it has
@@ -312,6 +313,133 @@ void describe("opencode instrumentation", () => {
     assert.ok(
       observeSpan.spanContext().traceId,
       "observe span traceId should exist",
+    );
+  });
+});
+
+// OpenCode V2: the real `@opencode/client`, with a `fetch` that records the
+// request bodies instead of reaching a server.
+void describe("opencode V2 instrumentation", () => {
+  const exporter = new InMemorySpanExporter();
+  let instrumentation: OpencodeInstrumentation;
+  let bodies: any[];
+  // `@opencode/client` is ESM-only (`import` condition only), and tsx runs
+  // this file as CommonJS, so it is loaded with dynamic import().
+  let opencodeV2: any;
+
+  void before(async () => {
+    opencodeV2 = await import("@opencode/client");
+  });
+
+  const makeClient = () =>
+    opencodeV2.OpenCode.make({
+      baseUrl: "http://localhost:4096",
+      fetch: async (_url: any, init: any) => {
+        bodies.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ data: { id: "msg-1" } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+
+  void beforeEach(() => {
+    _resetConfiguration();
+    initializeTracing({ exporter, disableBatch: true });
+
+    Object.defineProperty(Laminar, "isInitialized", {
+      value: true,
+      writable: true,
+    });
+
+    bodies = [];
+    instrumentation = new OpencodeInstrumentation();
+    instrumentation.manuallyInstrument(opencodeV2);
+  });
+
+  void afterEach(() => {
+    instrumentation["modules"]()[1].unpatch!(opencodeV2);
+    exporter.reset();
+  });
+
+  void after(async () => {
+    await exporter.shutdown();
+    trace.disable();
+    context.disable();
+  });
+
+  void it("injects lmnrSpanContext into prompt metadata inside observe", async () => {
+    const client = makeClient();
+    const input = {
+      sessionID: "ses_1",
+      text: "Hello, world!",
+      metadata: { threadID: "thread-42" },
+    };
+
+    await observe({ name: "test-observe-v2" }, async () => {
+      await client.session.prompt(input);
+    });
+
+    assert.strictEqual(bodies.length, 1);
+    const body = bodies[0];
+    assert.strictEqual(body.text, "Hello, world!");
+    assert.strictEqual(body.metadata.threadID, "thread-42");
+    assert.strictEqual(typeof body.metadata.lmnrSpanContext, "string");
+
+    const spanContext = JSON.parse(body.metadata.lmnrSpanContext);
+    const observeSpan = exporter
+      .getFinishedSpans()
+      .find((span) => span.name === "test-observe-v2");
+    assert.ok(observeSpan);
+    assert.strictEqual(
+      spanContext.traceId,
+      otelTraceIdToUUID(observeSpan.spanContext().traceId),
+    );
+
+    // The caller's input object is left as it was.
+    assert.deepStrictEqual(input.metadata, { threadID: "thread-42" });
+  });
+
+  void it("does not inject when there is no active span context", async () => {
+    await makeClient().session.prompt({ sessionID: "ses_1", text: "Hi" });
+
+    assert.strictEqual(bodies.length, 1);
+    assert.strictEqual(bodies[0].metadata, undefined);
+  });
+
+  void it("keeps an lmnrSpanContext the caller already set", async () => {
+    const client = makeClient();
+
+    await observe({ name: "test-explicit-v2" }, async () => {
+      await client.session.prompt({
+        sessionID: "ses_1",
+        text: "Hi",
+        metadata: { lmnrSpanContext: "caller-context" },
+      });
+    });
+
+    assert.strictEqual(bodies[0].metadata.lmnrSpanContext, "caller-context");
+  });
+
+  void it("accepts the OpenCode export and patches make only once", () => {
+    const make = opencodeV2.OpenCode.make;
+    instrumentation.manuallyInstrument(opencodeV2.OpenCode);
+    new OpencodeInstrumentation().manuallyInstrument(opencodeV2);
+
+    assert.strictEqual(opencodeV2.OpenCode.make, make);
+  });
+
+  void it("restores make on unpatch", () => {
+    const patchedMake = opencodeV2.OpenCode.make;
+    instrumentation["modules"]()[1].unpatch!(opencodeV2);
+
+    assert.notStrictEqual(opencodeV2.OpenCode.make, patchedMake);
+    const client = makeClient();
+    // An unpatched client's prompt is the generated function itself.
+    assert.strictEqual(
+      Object.getOwnPropertySymbols(client.session).length,
+      0,
+      "unpatched client sessions carry no patch record",
     );
   });
 });

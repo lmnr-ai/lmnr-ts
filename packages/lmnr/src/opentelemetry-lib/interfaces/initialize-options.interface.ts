@@ -288,9 +288,13 @@ export interface InitializeOptions {
      */
     stagehand?: any;
     /**
+     * OpenCode V2 (`@opencode/client`, `>=2.0.9`) or V1 (`@opencode-ai/sdk`).
+     * Prompts sent inside a Laminar span carry its context to the OpenCode
+     * server, where `@lmnr-ai/opencode-plugin` nests the turn under it.
+     *
      * @example
      * ```javascript
-     * import * as opencode from "@opencode-ai/sdk";
+     * import * as opencode from "@opencode/client";
      * import Laminar from "@lmnr-ai/lmnr";
      *
      * Laminar.initialize({
