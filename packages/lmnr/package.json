@@ -118,7 +118,7 @@
     "@lmnr-ai/types": "workspace:*",
     "@onkernel/sdk": "^0.86.1",
     "@openai/agents": "^0.18.0",
-    "@opencode-ai/sdk": "^1.18.18",
+    "@opencode/client": "^2.4.3",
     "@openrouter/sdk": "^1.5.57",
     "@openrouter/sdk-legacy": "npm:@openrouter/sdk@1.5.56",
     "@opentelemetry/core": "^3.0.0",
