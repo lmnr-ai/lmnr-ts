@@ -334,9 +334,16 @@ export class Laminar {
       this.baseHttpUrl = "";
     }
 
-    const envMetadata = process.env.LMNR_TRACE_METADATA
-      ? (JSON.parse(process.env.LMNR_TRACE_METADATA) as Record<string, unknown>)
-      : {};
+    let envMetadata: Record<string, unknown> = {};
+    if (process.env.LMNR_TRACE_METADATA) {
+      try {
+        envMetadata = JSON.parse(process.env.LMNR_TRACE_METADATA);
+      } catch {
+        logger.warn(
+          "Failed to parse value of LMNR_TRACE_METADATA env. Make sure it's a valid JSON",
+        );
+      }
+    }
     this.globalMetadata = { ...envMetadata, ...(metadata ?? {}) };
     if (inheritGlobalContext) {
       LaminarContextManager.inheritGlobalContext = true;

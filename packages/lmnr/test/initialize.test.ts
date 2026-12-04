@@ -69,6 +69,26 @@ void describe("initialize", () => {
     );
   });
 
+  void it("ignores an invalid LMNR_TRACE_METADATA instead of throwing", () => {
+    process.env.LMNR_TRACE_METADATA = "{not json";
+    Laminar.initialize({ projectApiKey: "test", metadata: { a: "b" } });
+
+    assert.strictEqual(Laminar.initialized(), true);
+    assert.deepStrictEqual(LaminarContextManager.getGlobalMetadata(), {
+      a: "b",
+    });
+  });
+
+  void it("merges a valid LMNR_TRACE_METADATA under explicit metadata", () => {
+    process.env.LMNR_TRACE_METADATA = '{"a":"env","b":"env"}';
+    Laminar.initialize({ projectApiKey: "test", metadata: { a: "arg" } });
+
+    assert.deepStrictEqual(LaminarContextManager.getGlobalMetadata(), {
+      a: "arg",
+      b: "env",
+    });
+  });
+
   void it("throws an error if projectApiKey is not provided", () => {
     assert.throws(() => Laminar.initialize({}), Error);
   });
