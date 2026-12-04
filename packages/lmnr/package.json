@@ -1,6 +1,6 @@
 {
   "name": "@lmnr-ai/lmnr",
-  "version": "0.9.10",
+  "version": "0.9.11",
   "description": "TypeScript SDK for Laminar AI",
   "main": "dist/index.cjs",
   "module": "dist/index.mjs",
@@ -67,7 +67,7 @@
     "dotenv": "^17.4.2",
     "esbuild": "^0.28.2",
     "export-to-csv": "^1.4.0",
-    "lmnr-cli": "^0.5.1",
+    "lmnr-cli": "^0.6.0",
     "pino": "^10.4.0",
     "pino-pretty": "^13.2.0",
     "uuid": "^14.0.1",
@@ -142,7 +142,7 @@
     "cohere-ai": "8.3.0",
     "langsmith": "0.14.0",
     "nock": "^14.0.17",
-    "openai": "^7.45.1",
+    "openai": "^7.59.0",
     "playwright": "^1.63.0",
     "puppeteer": "^25.16.0",
     "puppeteer-core": "^25.16.0"
