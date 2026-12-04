@@ -63,10 +63,11 @@ const HOSTS = {
 // exports); bump it when a new api minor ships.
 const NEWEST_API = "1.10.0";
 // Installs here have no lockfile, so they resolve whatever is on npm right
-// now. Skip versions published in the last few days, when most malicious
-// releases are still live, and never run install scripts: none of the checks
-// need them, and they're where a compromised package would run first.
-const MIN_RELEASE_AGE_DAYS = 3;
+// now. Skip versions published in the last day (pnpm's default
+// `minimumReleaseAge`), when most malicious releases are still live, and never
+// run install scripts: none of the checks need them, and they're where a
+// compromised package would run first.
+const MIN_RELEASE_AGE_DAYS = 1;
 const before = new Date(
   Date.now() - MIN_RELEASE_AGE_DAYS * 24 * 60 * 60 * 1000,
 ).toISOString();
@@ -78,7 +79,6 @@ const npmInstall = (args, cwd) =>
     "npm",
     [
       "i",
-      "--silent",
       "--no-audit",
       "--no-fund",
       "--ignore-scripts",
