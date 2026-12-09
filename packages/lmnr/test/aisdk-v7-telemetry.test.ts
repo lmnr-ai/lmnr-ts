@@ -381,7 +381,7 @@ void describe("AI SDK v7 LaminarTelemetry integration", () => {
     assert.equal(llm.attributes["gen_ai.input.messages"], undefined);
   });
 
-  void it("drops tool-call display fields from the llm output only", () => {
+  void it("records the llm output in next-prompt shape", () => {
     const tel = new LaminarAiSdkTelemetry({ createStepSpan: true });
     const callId = "call-display";
     const providerMetadata = { anthropic: { caller: { type: "direct" } } };
@@ -413,8 +413,8 @@ void describe("AI SDK v7 LaminarTelemetry integration", () => {
     const spans = exporter.getFinishedSpans();
     const llm = spans.find((s) => s.attributes[SPAN_TYPE] === "LLM");
     assert.ok(llm, "llm span missing");
-    // What toResponseMessages keeps for the next prompt: the output and its
-    // copy in the next input then match. providerMetadata stays for replay.
+    // What toResponseMessages sends back in the next prompt, so the output and
+    // its copy in the next input hash the same.
     assert.deepEqual(
       JSON.parse(llm.attributes["gen_ai.output.messages"] as string),
       [
@@ -427,17 +427,21 @@ void describe("AI SDK v7 LaminarTelemetry integration", () => {
               toolCallId: "tc-1",
               toolName: "get_components",
               input: { q: "x" },
-              providerMetadata,
+              providerOptions: providerMetadata,
             },
           ],
         },
       ],
     );
-    // The step span is not deduplicated and keeps the UI fields.
+    // The step span is not deduplicated and keeps the parts as returned.
     const step = spans.find((s) => s.name === "ai.step");
     assert.ok(step, "step span missing");
     const stepOutput = JSON.parse(step.attributes[SPAN_OUTPUT] as string);
     assert.equal(stepOutput[0].content[0].title, "Get components");
+    assert.deepEqual(
+      stepOutput[0].content[0].providerMetadata,
+      providerMetadata,
+    );
   });
 
   void it("makes tool spans flat siblings of llm under the step", () => {

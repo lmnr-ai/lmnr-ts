@@ -434,6 +434,17 @@ export abstract class BaseLaminarLanguageModel {
       return [];
     }
 
+    // The v7 integration records LLM output in next-prompt shape, with
+    // `providerOptions`; the response parts the SDK echoes from carry it as
+    // `providerMetadata`.
+    const asResponsePart = ({
+      providerOptions,
+      ...part
+    }: Record<string, any>): Record<string, any> =>
+      providerOptions === undefined || part.providerMetadata !== undefined
+        ? part
+        : { ...part, providerMetadata: providerOptions };
+
     // Handles a single content part. Covers the verbatim v7 shape recorded on
     // `gen_ai.output.messages` (`{type:"text"|"reasoning", text}` /
     // `{type:"tool-call", toolCallId, toolName, input}` — `input` is usually
@@ -458,7 +469,7 @@ export abstract class BaseLaminarLanguageModel {
     ): LanguageModelV3Content[] => {
       if (item.type === "text") {
         if (typeof item.text === "string") {
-          return [{ ...item, type: "text", text: item.text }];
+          return [{ ...asResponsePart(item), type: "text", text: item.text }];
         }
         return [
           {
@@ -470,7 +481,7 @@ export abstract class BaseLaminarLanguageModel {
       if (item.type === "tool-call") {
         return [
           {
-            ...item,
+            ...asResponsePart(item),
             type: "tool-call",
             toolCallId: item.toolCallId ?? item.id,
             toolName: item.toolName ?? item.name,
@@ -499,7 +510,9 @@ export abstract class BaseLaminarLanguageModel {
       }
       if (item.type === "reasoning") {
         if (typeof item.text === "string") {
-          return [{ ...item, type: "reasoning", text: item.text }];
+          return [
+            { ...asResponsePart(item), type: "reasoning", text: item.text },
+          ];
         }
         return [
           {
