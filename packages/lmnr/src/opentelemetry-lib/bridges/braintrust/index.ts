@@ -146,6 +146,22 @@ export class BraintrustBridge implements Bridge {
   }
 
   /**
+   * Flush Braintrust's background loggers, so the rows still queued become
+   * spans before `Laminar.flush()` exports: a serverless function that
+   * flushes Laminar and freezes would lose them otherwise. Open spans stay
+   * open; their end can still arrive.
+   */
+  async onFlush(): Promise<void> {
+    try {
+      await this.tap?.flushLoggers();
+    } catch (e) {
+      logger.debug(
+        `Laminar braintrust bridge: flushing Braintrust failed: ${errorMessage(e)}`,
+      );
+    }
+  }
+
+  /**
    * Flush Braintrust's background loggers, so the rows still queued reach
    * the recorder while the tap is installed, then record the spans that
    * haven't ended as incomplete. Runs before Laminar's final flush: once the

@@ -1343,7 +1343,8 @@ export class Laminar {
   public static async flush() {
     if (this.isInitialized) {
       logger.debug("Flushing spans");
-      flushBridges(this.bridges);
+      // Bridges may emit spans now (Braintrust's still-queued rows).
+      await flushBridges(this.bridges);
       await forceFlush();
     }
   }

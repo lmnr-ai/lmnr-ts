@@ -54,8 +54,12 @@ export interface Bridge {
   install(ctx: BridgeContext): void;
   /** Called from `Laminar.shutdown()`. Must not throw. */
   uninstall(): void;
-  /** Called from `Laminar.flush()`. Optional health check. */
-  onFlush?(): void;
+  /**
+   * Called from `Laminar.flush()` before it exports, so spans the bridge
+   * emits here are exported too; awaited when it returns a promise. Must not
+   * throw or reject.
+   */
+  onFlush?(): void | Promise<void>;
   /**
    * Called from `Laminar.shutdown()` before its final flush, so spans the
    * bridge emits here are exported; awaited when it returns a promise.

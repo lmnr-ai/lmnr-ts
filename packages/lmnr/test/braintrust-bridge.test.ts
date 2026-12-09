@@ -911,6 +911,34 @@ void describe("Braintrust bridge (live)", () => {
     assert.ok(fake.uploads().some((r) => r.path === "/logs3"));
   });
 
+  void it("flushes Braintrust's queued rows on Laminar.flush()", async () => {
+    initLaminar();
+    const { fake } = track(await newLogger());
+    const agent = startSpan({ name: "agent", event: { input: "plan" } });
+    agent.startSpan({ name: "lookup", type: "tool" }).end();
+    const open = agent.startSpan({ name: "open", type: "tool" });
+    agent.end();
+    // Still in Braintrust's queue (`BRAINTRUST_FLUSH_DELAY_MS` is raised).
+    assert.deepStrictEqual(lmSpans(), []);
+
+    await Laminar.flush();
+    assert.deepStrictEqual(
+      lmSpans()
+        .map((s) => s.name)
+        .sort(),
+      ["agent", "lookup"],
+      "a span that hasn't ended stays open",
+    );
+    assert.ok(fake.uploads().some((r) => r.path === "/logs3"));
+
+    open.end();
+    await Laminar.flush();
+    assert.strictEqual(
+      byName("open").attributes["braintrust.span.incomplete"],
+      undefined,
+    );
+  });
+
   void it("restores Braintrust's logger and state slot on shutdown", async () => {
     const { logger } = track(await newLogger());
     const global = globalThis as unknown as Record<symbol, any>;

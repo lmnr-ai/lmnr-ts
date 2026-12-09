@@ -116,16 +116,20 @@ export const uninstallBridges = (bridges: readonly Bridge[]): void => {
   }
 };
 
-export const flushBridges = (bridges: readonly Bridge[]): void => {
-  for (const bridge of bridges) {
-    try {
-      bridge.onFlush?.();
-    } catch (e) {
-      logger.debug(
-        `Laminar ${bridge.name} bridge flush hook failed: ${errorMessage(e)}`,
-      );
-    }
-  }
+export const flushBridges = async (
+  bridges: readonly Bridge[],
+): Promise<void> => {
+  await Promise.all(
+    bridges.map(async (bridge) => {
+      try {
+        await bridge.onFlush?.();
+      } catch (e) {
+        logger.debug(
+          `Laminar ${bridge.name} bridge flush hook failed: ${errorMessage(e)}`,
+        );
+      }
+    }),
+  );
 };
 
 export const shutdownBridges = async (
