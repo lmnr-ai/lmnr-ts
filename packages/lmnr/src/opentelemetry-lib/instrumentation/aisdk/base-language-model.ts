@@ -434,8 +434,9 @@ export abstract class BaseLaminarLanguageModel {
       return [];
     }
 
-    // app-server stores AI SDK output parts in their next-prompt shape, with
-    // `providerOptions`; the response parts the SDK echoes from carry it as
+    // LLM outputs are stored in their next-prompt shape, with
+    // `providerOptions` (`buildLlmOutputMessages`, and app-server for older
+    // SDKs); the response parts the SDK echoes from carry it as
     // `providerMetadata`.
     const asResponsePart = ({
       providerOptions,

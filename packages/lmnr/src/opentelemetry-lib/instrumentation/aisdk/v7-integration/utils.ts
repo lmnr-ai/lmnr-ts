@@ -102,6 +102,48 @@ export const buildVerbatimOutputMessages = (
   return toJson([{ role: "assistant", content }]);
 };
 
+// `gen_ai.output.messages` for an LLM span, in the shape the AI SDK sends the
+// same turn back in the next step's prompt (`toResponseMessages`, then
+// `convertToLanguageModelPrompt`), so app-server stores the turn once instead
+// of twice. app-server applies the same rewrite (`dedup/ai_sdk_turn.rs`) for
+// SDKs that record parts as returned. Debug replay maps `providerOptions`
+// back (`base-language-model.ts`); `parseToolCall` re-derives the rest.
+export const buildLlmOutputMessages = (
+  content: any[] | undefined,
+): string | undefined =>
+  buildVerbatimOutputMessages(content?.flatMap(toPromptParts));
+
+const toPromptParts = (part: any): any[] => {
+  if (part === null || typeof part !== "object") return [part];
+  const { providerMetadata: providerOptions, ...rest } = part;
+  switch (part.type) {
+    case "source":
+    case "tool-approval-request":
+      return [];
+    case "text":
+      if (part.text === "" && providerOptions == null) return [];
+      return [{ type: part.type, text: part.text, providerOptions }];
+    case "reasoning":
+      return [{ type: part.type, text: part.text, providerOptions }];
+    case "custom":
+      return [{ type: part.type, kind: part.kind, providerOptions }];
+    case "tool-call":
+      return [
+        {
+          type: part.type,
+          toolCallId: part.toolCallId,
+          toolName: part.toolName,
+          input:
+            part.invalid && typeof part.input !== "object" ? {} : part.input,
+          providerExecuted: part.providerExecuted,
+          providerOptions,
+        },
+      ];
+    default:
+      return [providerOptions == null ? rest : { ...rest, providerOptions }];
+  }
+};
+
 // Fallback output shape for paths where the verbatim provider content is not
 // available (buffered stream deltas on aborted/errored streams, objectText on
 // generateObject/streamObject): a single verbatim-style text part.
