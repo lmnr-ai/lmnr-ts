@@ -5,6 +5,7 @@ import { type InitializeOptions } from "../interfaces";
 import { BraintrustBridge } from "./braintrust";
 import { LangfuseBridge } from "./langfuse";
 import { LangSmithBridge } from "./langsmith";
+import { OpenInferenceBridge } from "./openinference";
 import {
   type Bridge,
   type BridgeContext,
@@ -26,6 +27,7 @@ const BRIDGES = new Map<string, () => Bridge>([
   ["braintrust", () => new BraintrustBridge()],
   ["langfuse", () => new LangfuseBridge()],
   ["langsmith", () => new LangSmithBridge()],
+  ["openinference", () => new OpenInferenceBridge()],
 ] satisfies [LaminarBridge, () => Bridge][]);
 
 /**
