@@ -381,6 +381,135 @@ void describe("AI SDK v7 LaminarTelemetry integration", () => {
     assert.equal(llm.attributes["gen_ai.input.messages"], undefined);
   });
 
+  void it("records the llm output in next-prompt shape", () => {
+    const tel = new LaminarAiSdkTelemetry({ createStepSpan: true });
+    const callId = "call-prompt-shape";
+    const caller = { anthropic: { caller: { type: "direct" } } };
+    const toolCall = {
+      type: "tool-call",
+      toolCallId: "tc-1",
+      toolName: "get_components",
+      input: { q: "x" },
+      providerMetadata: caller,
+      title: "Get components",
+      toolMetadata: { source: "mcp" },
+    };
+    const content = [
+      { type: "reasoning", text: "think", providerMetadata: { a: { s: 1 } } },
+      { type: "text", text: "" },
+      { type: "text", text: "Looking.", citations: [] },
+      { type: "source", sourceType: "url", id: "s1", url: "https://x.y" },
+      toolCall,
+      {
+        type: "tool-call",
+        toolCallId: "tc-2",
+        toolName: "nope",
+        input: "not json",
+        dynamic: true,
+        invalid: true,
+        error: { name: "AI_NoSuchToolError" },
+      },
+      {
+        type: "file",
+        file: { base64: "aGVsbG8=", mediaType: "image/png" },
+        providerMetadata: { a: { f: 1 } },
+      },
+      {
+        type: "tool-result",
+        toolCallId: "ws1",
+        toolName: "web_search",
+        input: { query: "q" },
+        output: [{ url: "u" }],
+        providerExecuted: true,
+      },
+      {
+        type: "tool-error",
+        toolCallId: "ws2",
+        toolName: "web_search",
+        input: { query: "q2" },
+        error: { error: "boom" },
+        providerExecuted: true,
+      },
+      {
+        type: "tool-result",
+        toolCallId: "tc-0",
+        toolName: "local",
+        input: {},
+        output: "ran locally",
+      },
+    ];
+
+    tel.onStart(mkStartEvent(callId));
+    tel.onStepStart(mkStepStartEvent(callId, 0));
+    tel.onLanguageModelCallStart(mkLlmCallStart(callId));
+    tel.onLanguageModelCallEnd(
+      mkLlmCallEnd(callId, { finishReason: "tool-calls", content }),
+    );
+    tel.onStepFinish(
+      mkStepEnd(callId, 0, { content: [toolCall], finishReason: "tool-calls" }),
+    );
+    tel.onEnd(mkFinish(callId));
+
+    const spans = exporter.getFinishedSpans();
+    const llm = spans.find((s) => s.attributes[SPAN_TYPE] === "LLM");
+    assert.ok(llm, "llm span missing");
+    // What `toResponseMessages` + `convertToLanguageModelPrompt` send back in
+    // the next prompt, so the output and its copy there hash the same.
+    assert.deepEqual(
+      JSON.parse(llm.attributes["gen_ai.output.messages"] as string),
+      [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "reasoning",
+              text: "think",
+              providerOptions: { a: { s: 1 } },
+            },
+            { type: "text", text: "Looking." },
+            {
+              type: "tool-call",
+              toolCallId: "tc-1",
+              toolName: "get_components",
+              input: { q: "x" },
+              providerOptions: caller,
+            },
+            {
+              type: "tool-call",
+              toolCallId: "tc-2",
+              toolName: "nope",
+              input: {},
+            },
+            {
+              type: "file",
+              data: { type: "data", data: "aGVsbG8=" },
+              mediaType: "image/png",
+              providerOptions: { a: { f: 1 } },
+            },
+            {
+              type: "tool-result",
+              toolCallId: "ws1",
+              toolName: "web_search",
+              output: { type: "json", value: [{ url: "u" }] },
+            },
+            {
+              type: "tool-result",
+              toolCallId: "ws2",
+              toolName: "web_search",
+              output: { type: "error-json", value: { error: "boom" } },
+            },
+          ],
+        },
+      ],
+    );
+    // The step span is not deduplicated and keeps the parts as returned.
+    const step = spans.find((s) => s.name === "ai.step");
+    assert.ok(step, "step span missing");
+    const stepOutput = JSON.parse(step.attributes[SPAN_OUTPUT] as string);
+    assert.equal(stepOutput[0].content[0].title, "Get components");
+    assert.deepEqual(stepOutput[0].content[0].providerMetadata, caller);
+  });
+
   void it("makes tool spans flat siblings of llm under the step", () => {
     const tel = new LaminarAiSdkTelemetry();
     const callId = "call-2";

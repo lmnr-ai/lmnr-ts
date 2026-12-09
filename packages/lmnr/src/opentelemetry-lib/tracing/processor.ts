@@ -44,8 +44,10 @@ import {
 } from "./compat";
 import {
   ASSOCIATION_PROPERTIES_KEY,
+  AssociationProperties,
   CONTEXT_SPAN_PATH_KEY,
   LaminarContextManager,
+  mergeAssociationProperties,
 } from "./context";
 import { LaminarSpanExporter } from "./exporter";
 import { detectRelease } from "./release";
@@ -331,37 +333,41 @@ export class LaminarSpanProcessor implements SpanProcessor {
       span.setAttributes(metadataToAttributes(globalMetadata));
     }
 
-    // This sets the properties only if the context has them
-    const associationProperties = context
-      .active()
-      .getValue(ASSOCIATION_PROPERTIES_KEY);
-    if (associationProperties) {
-      for (const [key, value] of Object.entries(associationProperties)) {
-        if (Object.keys(ASSOCIATION_PROPERTIES_OVERRIDES).includes(key)) {
-          span.setAttribute(ASSOCIATION_PROPERTIES_OVERRIDES[key], value);
-        } else if (key === "tracing_level") {
-          span.setAttribute("lmnr.internal.tracing_level", value);
-        } else if (
-          key === "metadata" &&
-          typeof value === "object" &&
-          value !== null
-        ) {
-          // Flatten metadata into individual attributes
-          const metadataAttrs = metadataToAttributes(
-            value as Record<string, unknown>,
-          );
-          span.setAttributes(metadataAttrs);
-        } else if (key === "userId") {
-          span.setAttribute(USER_ID, value);
-        } else if (key === "sessionId") {
-          span.setAttribute(SESSION_ID, value);
-        } else if (key === "traceType") {
-          span.setAttribute(TRACE_TYPE, value);
-        } else if (key === "tracingLevel") {
-          span.setAttribute("lmnr.internal.tracing_level", value);
-        } else {
-          span.setAttribute(`${ASSOCIATION_PROPERTIES}.${key}`, value);
-        }
+    // This sets the properties only if the context has them. Those of the
+    // context the span was started with win over the active context's.
+    const associationProperties = mergeAssociationProperties(
+      context.active().getValue(ASSOCIATION_PROPERTIES_KEY) as
+        | AssociationProperties
+        | undefined,
+      parentContext?.getValue(ASSOCIATION_PROPERTIES_KEY) as
+        | AssociationProperties
+        | undefined,
+    );
+    for (const [key, value] of Object.entries(associationProperties)) {
+      if (Object.keys(ASSOCIATION_PROPERTIES_OVERRIDES).includes(key)) {
+        span.setAttribute(ASSOCIATION_PROPERTIES_OVERRIDES[key], value);
+      } else if (key === "tracing_level") {
+        span.setAttribute("lmnr.internal.tracing_level", value);
+      } else if (
+        key === "metadata" &&
+        typeof value === "object" &&
+        value !== null
+      ) {
+        // Flatten metadata into individual attributes
+        const metadataAttrs = metadataToAttributes(
+          value as Record<string, unknown>,
+        );
+        span.setAttributes(metadataAttrs);
+      } else if (key === "userId") {
+        span.setAttribute(USER_ID, value);
+      } else if (key === "sessionId") {
+        span.setAttribute(SESSION_ID, value);
+      } else if (key === "traceType") {
+        span.setAttribute(TRACE_TYPE, value);
+      } else if (key === "tracingLevel") {
+        span.setAttribute("lmnr.internal.tracing_level", value);
+      } else {
+        span.setAttribute(`${ASSOCIATION_PROPERTIES}.${key}`, value);
       }
     }
 

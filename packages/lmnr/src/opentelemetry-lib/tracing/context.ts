@@ -16,6 +16,49 @@ export const ASSOCIATION_PROPERTIES_KEY = createContextKey(
 );
 export const CONTEXT_GLOBAL_METADATA_KEY = createContextKey("global_metadata");
 
+export type AssociationProperties = {
+  userId?: string;
+  sessionId?: string;
+  traceType?: TraceType;
+  tracingLevel?: TracingLevel;
+  metadata?: Record<string, any>;
+  [key: string]: any;
+};
+
+/**
+ * Association properties of the context a span is started with, over those of
+ * the active context: a key the span's own context sets wins, and the active
+ * context fills the rest. Callers parent from a `ROOT_CONTEXT`-based context
+ * to isolate the span tree (openai-agents, the LangSmith bridge) and still
+ * expect an enclosing `observe({ sessionId })` to apply. Metadata is merged.
+ *
+ * The tracing level comes from the active context only: a context rebuilt
+ * from a span (`setAssociationProperties`) defaults it to ALL, which would
+ * override an enclosing `withTracingLevel` (its `tracing_level`).
+ */
+const TRACING_LEVEL_KEYS = new Set(["tracingLevel", "tracing_level"]);
+
+export const mergeAssociationProperties = (
+  active: AssociationProperties | undefined,
+  own: AssociationProperties | undefined,
+): AssociationProperties => {
+  const merged: AssociationProperties = {};
+  for (const [source, isOwn] of [
+    [active, false],
+    [own, true],
+  ] as const) {
+    for (const [key, value] of Object.entries(source ?? {})) {
+      if (value === undefined || value === null) continue;
+      if (isOwn && TRACING_LEVEL_KEYS.has(key)) continue;
+      merged[key] =
+        key === "metadata" && typeof value === "object"
+          ? { ...merged.metadata, ...value }
+          : value;
+    }
+  }
+  return merged;
+};
+
 export class LaminarContextManager {
   private static _asyncLocalStorage = new AsyncLocalStorage<Context[]>();
   private static _globalMetadata: Record<string, any> = {};
@@ -238,13 +281,7 @@ export class LaminarContextManager {
     return this._globalMetadata;
   }
 
-  public static getAssociationProperties(): {
-    userId?: string;
-    sessionId?: string;
-    traceType?: TraceType;
-    tracingLevel?: TracingLevel;
-    metadata?: Record<string, any>;
-  } {
+  public static getAssociationProperties(): AssociationProperties {
     const entityContext = this.getContext();
     return entityContext.getValue(ASSOCIATION_PROPERTIES_KEY) ?? {};
   }

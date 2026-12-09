@@ -102,6 +102,89 @@ export const buildVerbatimOutputMessages = (
   return toJson([{ role: "assistant", content }]);
 };
 
+// `gen_ai.output.messages` for an LLM span, in the shape the AI SDK sends the
+// same turn back in the next step's prompt (`toResponseMessages`, then
+// `convertToLanguageModelPrompt`), so app-server stores the turn once instead
+// of twice. app-server applies the same rewrite (`dedup/ai_sdk_turn.rs`) for
+// SDKs that record parts as returned. Debug replay maps `providerOptions`
+// back (`base-language-model.ts`); `parseToolCall` re-derives the rest.
+export const buildLlmOutputMessages = (
+  content: any[] | undefined,
+): string | undefined =>
+  buildVerbatimOutputMessages(content?.flatMap(toPromptParts));
+
+const toPromptParts = (part: any): any[] => {
+  if (part === null || typeof part !== "object") return [part];
+  const { providerMetadata: providerOptions, ...rest } = part;
+  switch (part.type) {
+    case "source":
+    case "tool-approval-request":
+      return [];
+    case "text":
+      if (part.text === "" && providerOptions == null) return [];
+      return [{ type: part.type, text: part.text, providerOptions }];
+    case "reasoning":
+      return [{ type: part.type, text: part.text, providerOptions }];
+    case "custom":
+      return [{ type: part.type, kind: part.kind, providerOptions }];
+    case "tool-call":
+      return [
+        {
+          type: part.type,
+          toolCallId: part.toolCallId,
+          toolName: part.toolName,
+          input:
+            part.invalid && typeof part.input !== "object" ? {} : part.input,
+          providerExecuted: part.providerExecuted,
+          providerOptions,
+        },
+      ];
+    case "file":
+    case "reasoning-file":
+      // A `GeneratedFile`, re-sent as base64 inline data.
+      return [
+        {
+          type: part.type,
+          data: { type: "data", data: part.file?.base64 },
+          mediaType: part.file?.mediaType,
+          providerOptions,
+        },
+      ];
+    case "tool-result":
+    case "tool-error":
+      // Only results of tools the provider ran stay in the assistant turn.
+      // A tool's own `toModelOutput` is not applied here.
+      if (!part.providerExecuted) return [];
+      return [
+        {
+          type: "tool-result",
+          toolCallId: part.toolCallId,
+          toolName: part.toolName,
+          output:
+            part.type === "tool-error"
+              ? { type: "error-json", value: toJsonValue(part.error) }
+              : typeof part.output === "string"
+                ? { type: "text", value: part.output }
+                : { type: "json", value: toJsonValue(part.output) },
+          providerOptions,
+        },
+      ];
+    default:
+      return [providerOptions == null ? rest : { ...rest, providerOptions }];
+  }
+};
+
+// The AI SDK's own `toJSONValue` for tool outputs: a plain JSON round trip.
+const toJsonValue = (value: unknown): unknown => {
+  if (value === undefined) return null;
+  try {
+    const serialized = JSON.stringify(value);
+    return serialized === undefined ? null : JSON.parse(serialized);
+  } catch {
+    return null;
+  }
+};
+
 // Fallback output shape for paths where the verbatim provider content is not
 // available (buffered stream deltas on aborted/errored streams, objectText on
 // generateObject/streamObject): a single verbatim-style text part.

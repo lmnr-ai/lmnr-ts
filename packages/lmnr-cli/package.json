@@ -1,6 +1,6 @@
 {
   "name": "lmnr-cli",
-  "version": "0.5.10",
+  "version": "0.6.0",
   "description": "CLI for the Laminar agent observability platform",
   "main": "dist/index.cjs",
   "bin": {
@@ -12,7 +12,7 @@
     "dev": "tsx src/index.ts"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.13.0"
   },
   "files": [
     "dist",
@@ -32,7 +32,7 @@
   "dependencies": {
     "cli-table3": "^0.6.5",
     "commander": "^15.0.0",
-    "cross-spawn": "^7.0.6",
+    "cross-spawn": "^8.0.0",
     "csv-parser": "^3.2.0",
     "export-to-csv": "^1.4.0",
     "giget": "^3.2.0",
@@ -48,7 +48,6 @@
   "devDependencies": {
     "@lmnr-ai/client": "workspace:*",
     "@lmnr-ai/types": "workspace:*",
-    "@types/cross-spawn": "^6.0.6",
     "vitest": "^5.0.3"
   }
 }

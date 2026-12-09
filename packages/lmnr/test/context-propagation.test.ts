@@ -1,17 +1,30 @@
 import assert from "node:assert";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 
+import { ROOT_CONTEXT } from "@opentelemetry/api";
+
 import {
   InMemorySpanExporter,
   type ReadableSpan,
 } from "@opentelemetry/sdk-trace";
 
-import { getTracer, Laminar, observe } from "../src/index";
+import {
+  getTracer,
+  Laminar,
+  observe,
+  TracingLevel,
+  withTracingLevel,
+} from "../src/index";
 import {
   _resetConfiguration,
   initializeTracing,
 } from "../src/opentelemetry-lib/configuration";
 import { getParentSpanId } from "../src/opentelemetry-lib/tracing/compat";
+import { ASSOCIATION_PROPERTIES_KEY } from "../src/opentelemetry-lib/tracing/context";
+
+const SESSION = "lmnr.association.properties.session_id";
+const USER = "lmnr.association.properties.user_id";
+const METADATA = "lmnr.association.properties.metadata";
 
 const COMMON_ASSOCIATION_PROPERTIES = {
   metadata: { key: "value" },
@@ -208,5 +221,83 @@ void describe("association properties", () => {
     const childSpan = spans.find((span) => span.name === "test");
 
     assertAssociationPropertiesPropagated(parentSpan!, childSpan!);
+  });
+
+  void it("takes association properties from the context passed to startSpan", () => {
+    // The active context has none: they come only from the passed context
+    const ctx = ROOT_CONTEXT.setValue(ASSOCIATION_PROPERTIES_KEY, {
+      sessionId: "passed-session",
+      userId: "passed-user",
+      metadata: { key: "passed" },
+    });
+    Laminar.startSpan({ name: "span", context: ctx }).end();
+
+    const [span] = exporter.getFinishedSpans();
+    assert.strictEqual(span.attributes[SESSION], "passed-session");
+    assert.strictEqual(span.attributes[USER], "passed-user");
+    assert.strictEqual(span.attributes[`${METADATA}.key`], "passed");
+  });
+
+  void it("prefers the passed context's association properties over the active ones", () => {
+    const ctx = ROOT_CONTEXT.setValue(ASSOCIATION_PROPERTIES_KEY, {
+      sessionId: "passed-session",
+      metadata: { passed: "yes" },
+    });
+    observe(
+      {
+        name: "outer",
+        sessionId: "active-session",
+        userId: "active-user",
+        metadata: { active: "yes" },
+      },
+      () => Laminar.startSpan({ name: "span", context: ctx }).end(),
+    );
+
+    const span = exporter.getFinishedSpans().find((s) => s.name === "span")!;
+    assert.strictEqual(span.attributes[SESSION], "passed-session");
+    // What the passed context doesn't set still comes from the active one
+    assert.strictEqual(span.attributes[USER], "active-user");
+    assert.strictEqual(span.attributes[`${METADATA}.passed`], "yes");
+    assert.strictEqual(span.attributes[`${METADATA}.active`], "yes");
+  });
+
+  void it("keeps the active association properties for a span isolated on ROOT_CONTEXT", () => {
+    // openai-agents and the LangSmith bridge parent from a ROOT_CONTEXT-based
+    // context to isolate the span tree, and still join an enclosing session
+    observe({ name: "outer", sessionId: "active-session" }, () => {
+      Laminar.startSpan({ name: "span", context: ROOT_CONTEXT }).end();
+      getTracer().startSpan("otel", {}, ROOT_CONTEXT).end();
+    });
+
+    for (const name of ["span", "otel"]) {
+      const span = exporter.getFinishedSpans().find((s) => s.name === name)!;
+      assert.strictEqual(span.attributes[SESSION], "active-session");
+    }
+  });
+
+  void it("takes the tracing level from the active context, not the passed one", () => {
+    // A context rebuilt from a span (`setAssociationProperties`) defaults its
+    // tracing level to ALL, which must not override an enclosing
+    // `withTracingLevel` (Bugbot, PR #392)
+    const ctx = ROOT_CONTEXT.setValue(ASSOCIATION_PROPERTIES_KEY, {
+      sessionId: "passed-session",
+      tracingLevel: TracingLevel.ALL,
+    });
+    withTracingLevel(TracingLevel.META_ONLY, () =>
+      observe({ name: "outer" }, () => {
+        Laminar.startSpan({ name: "span", context: ctx }).end();
+        getTracer().startSpan("otel", {}, ctx).end();
+      }),
+    );
+
+    for (const name of ["span", "otel"]) {
+      const span = exporter.getFinishedSpans().find((s) => s.name === name)!;
+      assert.strictEqual(
+        span.attributes["lmnr.internal.tracing_level"],
+        TracingLevel.META_ONLY,
+        name,
+      );
+      assert.strictEqual(span.attributes[SESSION], "passed-session");
+    }
   });
 });

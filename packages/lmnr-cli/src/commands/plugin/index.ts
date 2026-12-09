@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { type CliProject } from "@lmnr-ai/client";
 import { errorMessage } from "@lmnr-ai/types";
 // cross-spawn: resolves Windows .cmd/.ps1 shims that node:child_process can't run by bare name.
-import spawn from "cross-spawn";
+import { spawn, spawnSync } from "cross-spawn";
 
 import { version } from "../../../package.json";
 import { mintProjectApiKey } from "../../auth/api-key";
@@ -494,7 +494,7 @@ export const writeAgentConfig = (
  */
 export const hostCliCanInstall = (spec: AgentSpec): boolean => {
   try {
-    const r = spawn.sync(spec.hostCli, spec.probeArgv, { encoding: "utf-8" });
+    const r = spawnSync(spec.hostCli, spec.probeArgv, { encoding: "utf-8" });
     return !r.error && r.status === 0;
   } catch {
     return false;

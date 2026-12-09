@@ -23,6 +23,14 @@ import {
   SPAN_TYPE,
   USER_ID,
 } from "../../tracing/attributes";
+import {
+  GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
+  GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS,
+  GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
+  LS_PROVIDER_ALIASES,
+  requestParameterAttributes,
+} from "../shared/attributes";
+import { normalizeMessages } from "../shared/messages";
 
 // Langfuse attribute names (`LangfuseOtelSpanAttributes` in @langfuse/core),
 // duplicated so the SDK has no runtime dependency on Langfuse.
@@ -61,50 +69,12 @@ const METADATA_TRACE_KEYS = new Set([
   METADATA_TAGS,
 ]);
 
-// GenAI semconv usage keys; app-server normalizes these. Cache and reasoning
-// counts are subsets of the input / output token counts.
-export const GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS =
-  "gen_ai.usage.cache_read.input_tokens";
-export const GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS =
-  "gen_ai.usage.cache_write.input_tokens";
-export const GEN_AI_USAGE_REASONING_OUTPUT_TOKENS =
-  "gen_ai.usage.reasoning.output_tokens";
-
 const LLM_OBSERVATION_TYPES = new Set([
   "generation",
   "completion",
   "embedding",
 ]);
 const TOOL_OBSERVATION_TYPES = new Set(["tool"]);
-
-// `modelParameters` keys → the request attributes Laminar's own
-// instrumentations write. The first key present wins (the max-token aliases);
-// the rest stay in the raw `langfuse.observation.model.parameters`.
-const NUMBER_MODEL_PARAMETERS: [string, string][] = [
-  ["temperature", "gen_ai.request.temperature"],
-  ["top_p", "gen_ai.request.top_p"],
-  ["top_k", "gen_ai.request.top_k"],
-  ["max_tokens", "gen_ai.request.max_tokens"],
-  ["max_completion_tokens", "gen_ai.request.max_tokens"],
-  ["max_output_tokens", "gen_ai.request.max_tokens"],
-  ["frequency_penalty", "gen_ai.request.frequency_penalty"],
-  ["presence_penalty", "gen_ai.request.presence_penalty"],
-  ["seed", "gen_ai.request.seed"],
-  ["n", "gen_ai.request.choice.count"],
-];
-const STRING_MODEL_PARAMETERS: [string, string][] = [
-  ["reasoning_effort", "gen_ai.request.reasoning.level"],
-  ["reasoning_summary", "gen_ai.request.reasoning_summary"],
-  ["service_tier", "gen_ai.request.service_tier"],
-];
-
-// LangChain's `ls_provider` values that differ from the provider names in
-// Laminar's model prices.
-const LS_PROVIDER_ALIASES: Record<string, string> = {
-  amazon_bedrock: "bedrock",
-  google_vertexai: "vertex_ai",
-  google_genai: "gemini",
-};
 
 // OTel `SpanStatusCode.ERROR`.
 const STATUS_CODE_ERROR = 2;
@@ -278,38 +248,14 @@ const metadataString = (value: unknown): string | undefined => {
  * (a default when the request set none), so it goes to the response key.
  */
 export const modelParameterAttributes = (attrs: Attributes): Translated => {
-  const out: Translated = {};
-  const params = parseJson(attrs[OBSERVATION_MODEL_PARAMETERS]);
-  if (isObject(params)) {
-    const rest: Json = { ...params };
-    for (const [key, attr] of NUMBER_MODEL_PARAMETERS) {
-      const value = asNumber(rest[key]);
-      if (value !== undefined && !(attr in out)) {
-        out[attr] = value;
-        delete rest[key];
-      }
-    }
-    for (const [key, attr] of STRING_MODEL_PARAMETERS) {
-      const value = rest[key];
-      if (typeof value === "string" && value) {
-        out[attr] = value;
-        delete rest[key];
-      }
-    }
-    const stop = typeof rest.stop === "string" ? [rest.stop] : rest.stop;
-    if (
-      Array.isArray(stop) &&
-      stop.length > 0 &&
-      stop.every((s) => typeof s === "string")
-    ) {
-      out["gen_ai.request.stop_sequences"] = stop;
-      delete rest.stop;
-    }
-    // Only the parameters that have no request attribute stay.
-    if (Object.keys(out).length > 0) {
-      out[OBSERVATION_MODEL_PARAMETERS] =
-        Object.keys(rest).length > 0 ? toJson(rest) : undefined;
-    }
+  const { attributes, rest } = requestParameterAttributes(
+    parseJson(attrs[OBSERVATION_MODEL_PARAMETERS]),
+  );
+  const out: Translated = { ...attributes };
+  // Only the parameters that have no request attribute stay.
+  if (rest !== undefined && Object.keys(attributes).length > 0) {
+    out[OBSERVATION_MODEL_PARAMETERS] =
+      Object.keys(rest).length > 0 ? toJson(rest) : undefined;
   }
   const reasoning = parseJson(attrs[`${OBSERVATION_METADATA}.reasoning`]);
   if (isObject(reasoning) && typeof reasoning.effort === "string") {
@@ -340,13 +286,6 @@ const RESPONSES_PROMPT_KEYS = new Set([
   "tools",
   "tool_choice",
   "parallel_tool_calls",
-]);
-const TEXT_PART_TYPES = new Set(["text", "input_text", "output_text"]);
-// Responses API items that hold an assistant tool call, and their results.
-const RESPONSES_CALL_TYPES = new Set(["function_call", "custom_tool_call"]);
-const RESPONSES_CALL_OUTPUT_TYPES = new Set([
-  "function_call_output",
-  "custom_tool_call_output",
 ]);
 
 /**
@@ -437,258 +376,6 @@ export const llmOutputMessages = (
     return [{ role: "assistant", content: parsed }];
   }
   return undefined;
-};
-
-const toolCallPart = (id: unknown, name: unknown, args: unknown): Json => ({
-  type: "tool_call",
-  id: id ?? null,
-  name: name ?? null,
-  arguments: args ?? null,
-});
-
-/** Summary (else raw reasoning) text of a Responses API reasoning item. */
-const reasoningText = (item: Json): string => {
-  for (const key of ["summary", "content"]) {
-    const blocks = item[key];
-    if (!Array.isArray(blocks)) continue;
-    const texts = blocks
-      .filter((b) => isObject(b) && typeof b.text === "string")
-      .map((b) => b.text as string);
-    if (texts.length > 0) return texts.join("\n\n");
-  }
-  return "";
-};
-
-/**
- * One content part in Laminar's shape (`text`, `reasoning`, `tool_call`); an
- * empty list drops it. Unknown parts are kept as they are.
- */
-const normalizePart = (part: unknown): unknown[] => {
-  if (typeof part === "string") return [{ type: "text", text: part }];
-  if (!isObject(part)) return [part];
-  const kind = part.type;
-  if (TEXT_PART_TYPES.has(kind) && typeof part.text === "string") {
-    return [{ type: "text", text: part.text }];
-  }
-  if (kind === "tool_call") {
-    // LangChain names the arguments `args`.
-    const args = "arguments" in part ? part.arguments : part.args;
-    return [toolCallPart(part.id, part.name, args)];
-  }
-  if (kind === "tool_use") {
-    return [toolCallPart(part.id, part.name, part.input)];
-  }
-  if (RESPONSES_CALL_TYPES.has(kind)) {
-    const args = "arguments" in part ? part.arguments : part.input;
-    return [toolCallPart(part.call_id || part.id, part.name, args)];
-  }
-  if (kind === "reasoning" || kind === "thinking") {
-    let text = kind === "reasoning" ? part.text : part.thinking;
-    if (typeof text !== "string") text = reasoningText(part);
-    return text ? [{ type: "reasoning", text }] : [];
-  }
-  if (kind === "redacted_thinking") return [];
-  return [part];
-};
-
-/**
- * Drop repeated tool calls (same id) within one message: LangChain keeps a
- * call both in the content blocks (Anthropic `tool_use`, Responses
- * `function_call`) and in `tool_calls`.
- */
-const dedupeToolCalls = (parts: unknown[]): unknown[] => {
-  const seen = new Set<string>();
-  return parts.filter((part) => {
-    if (!isObject(part) || part.type !== "tool_call") return true;
-    if (typeof part.id !== "string" || !part.id) return true;
-    if (seen.has(part.id)) return false;
-    seen.add(part.id);
-    return true;
-  });
-};
-
-/**
- * Content parts as message content. A single text part becomes a string, so
- * `"hi"` and `[{type: "text", text: "hi"}]` hash the same.
- */
-const collapse = (parts: unknown[]): unknown => {
-  const only = parts[0];
-  if (
-    parts.length === 1 &&
-    isObject(only) &&
-    only.type === "text" &&
-    Object.keys(only).length === 2 &&
-    "text" in only
-  ) {
-    return only.text;
-  }
-  return parts;
-};
-
-const normalizeContent = (content: unknown): unknown =>
-  Array.isArray(content)
-    ? collapse(dedupeToolCalls(content.flatMap(normalizePart)))
-    : content;
-
-/**
- * A chat message as `{role, content, tool_call_id?, name?}`; provider extras
- * (`refusal`, `annotations`, LangChain's `additional_kwargs`, ...) are
- * dropped so a turn's output equals its copy in the next call's history.
- * Anthropic `tool_result` parts become `tool` messages.
- */
-const normalizeMessage = (msg: Json, isOutput: boolean): Json[] => {
-  let role = msg.role;
-  if (role === "model" || (role == null && isOutput)) role = "assistant";
-  const content = msg.content;
-  let parts: unknown[] | undefined = Array.isArray(content)
-    ? content.flatMap(normalizePart)
-    : undefined;
-
-  const calls: unknown[] = [];
-  if (Array.isArray(msg.tool_calls)) {
-    for (const tc of msg.tool_calls) {
-      if (isObject(tc) && isObject(tc.function)) {
-        calls.push(
-          toolCallPart(tc.id, tc.function.name, tc.function.arguments),
-        );
-      } else if (isObject(tc) && tc.type === undefined && "name" in tc) {
-        // LangChain `{id, name, args}`.
-        calls.push(...normalizePart({ ...tc, type: "tool_call" }));
-      } else {
-        calls.push(...normalizePart(tc));
-      }
-    }
-  }
-  if (isObject(msg.function_call)) {
-    calls.push(
-      toolCallPart(null, msg.function_call.name, msg.function_call.arguments),
-    );
-  }
-  if (calls.length > 0) {
-    parts ??=
-      typeof content === "string" && content
-        ? [{ type: "text", text: content }]
-        : [];
-    parts.push(...calls);
-  }
-
-  const results: Json[] = [];
-  if (parts !== undefined && role === "user") {
-    const rest: unknown[] = [];
-    for (const part of parts) {
-      if (isObject(part) && part.type === "tool_result") {
-        results.push({
-          role: "tool",
-          content: normalizeContent(part.content),
-          tool_call_id: part.tool_use_id ?? null,
-        });
-      } else {
-        rest.push(part);
-      }
-    }
-    parts = rest;
-    if (results.length > 0 && parts.length === 0) return results;
-  }
-
-  const out: Json = {
-    role: role ?? null,
-    content:
-      parts !== undefined
-        ? collapse(dedupeToolCalls(parts))
-        : (content ?? null),
-  };
-  for (const key of ["tool_call_id", "name"]) {
-    if (msg[key] != null) out[key] = msg[key];
-  }
-  return [...results, out];
-};
-
-/**
- * Bring LLM input / output messages to Laminar's shape: `{role, content}`,
- * where content is a string or a list of `text`, `reasoning` and `tool_call`
- * (`{id, name, arguments}`) parts, and a tool result is
- * `{role: "tool", content, tool_call_id}`.
- *
- * Covers OpenAI chat (`tool_calls`), Responses API items (`function_call`,
- * `function_call_output`, `reasoning`, `message`), LangChain (`args`) and
- * Anthropic (`tool_use`, `tool_result`, `thinking`). Inputs and outputs go
- * through the same rules, so an assistant turn is identical in the call that
- * produced it and in the next call's history (app-server dedups messages by
- * hash). Consecutive Responses API items of one assistant turn (reasoning,
- * calls, the assistant message) are merged into one assistant message.
- * Same rules as lmnr-python's `translate.py::normalize_messages`.
- */
-export const normalizeMessages = (
-  messages: unknown[],
-  isOutput: boolean,
-): unknown[] => {
-  const out: unknown[] = [];
-  const turns: Json[] = [];
-  // Parts of the open Responses assistant turn.
-  let turn: unknown[] | undefined;
-  const openTurn = (): unknown[] => {
-    if (turn === undefined) {
-      turn = [];
-      const message = { role: "assistant", content: turn };
-      out.push(message);
-      turns.push(message);
-    }
-    return turn;
-  };
-
-  for (const item of messages) {
-    if (!isObject(item)) {
-      out.push(item);
-      turn = undefined;
-      continue;
-    }
-    const kind = item.type;
-    if (
-      !("role" in item) &&
-      (RESPONSES_CALL_TYPES.has(kind) ||
-        kind === "reasoning" ||
-        (typeof kind === "string" && kind.endsWith("_call")))
-    ) {
-      openTurn().push(...normalizePart(item));
-      continue;
-    }
-    if (RESPONSES_CALL_OUTPUT_TYPES.has(kind)) {
-      out.push({
-        role: "tool",
-        content: normalizeContent(item.output),
-        tool_call_id: item.call_id ?? null,
-      });
-      turn = undefined;
-      continue;
-    }
-    if (
-      "role" in item ||
-      (isOutput && ("content" in item || "tool_calls" in item))
-    ) {
-      const normalized = normalizeMessage(item, isOutput);
-      const last = normalized[normalized.length - 1];
-      if (
-        normalized.length === 1 &&
-        last.role === "assistant" &&
-        (turn !== undefined || kind === "message")
-      ) {
-        const content = last.content;
-        if (Array.isArray(content)) openTurn().push(...content);
-        else if (content != null) openTurn().push(...normalizePart(content));
-        continue;
-      }
-      out.push(...normalized);
-      turn = undefined;
-      continue;
-    }
-    out.push(item);
-    turn = undefined;
-  }
-
-  for (const message of turns) {
-    message.content = collapse(dedupeToolCalls(message.content));
-  }
-  return out;
 };
 
 /**

@@ -1,5 +1,5 @@
 // cross-spawn: resolves Windows .cmd/.ps1 shims that node:child_process can't run by bare name.
-import spawn from "cross-spawn";
+import { spawn } from "cross-spawn";
 
 import { missingTool } from "../../errors";
 
