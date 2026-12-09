@@ -101,9 +101,12 @@ class OpenInferenceBridgeProcessor {
     });
   }
 
-  // Laminar's processor is Laminar's to shut down (`Laminar.shutdown()`).
+  // `provider.shutdown()` calls `shutdown` on every processor without a
+  // `forceFlush` first, so flush the copies here, or an app that only shuts
+  // its provider down before exiting loses them. Laminar's processor itself
+  // is Laminar's to shut down (`Laminar.shutdown()`).
   shutdown(): Promise<void> {
-    return Promise.resolve();
+    return this.forceFlush();
   }
 }
 

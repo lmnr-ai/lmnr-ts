@@ -377,4 +377,30 @@ void describe("openinference bridge", () => {
       ["batched"],
     );
   });
+
+  void it("flushes Laminar's copies through the provider's shutdown, and keeps Laminar running", async () => {
+    const { provider } = sourceProvider();
+    trace.setGlobalTracerProvider(provider);
+    laminarExporter = new InMemorySpanExporter();
+    Laminar.initialize({
+      projectApiKey: "test",
+      spanProcessor: new LaminarSpanProcessor({ exporter: laminarExporter }),
+      bridges: ["openinference"],
+    });
+    trace.getTracer("app").startSpan("batched").end();
+    assert.equal(laminarExporter.getFinishedSpans().length, 0);
+    // What an app does before exiting when it only knows its own provider.
+    await provider.shutdown();
+    assert.deepEqual(
+      laminarExporter.getFinishedSpans().map((s) => s.name),
+      ["batched"],
+    );
+    // Laminar's processor was flushed, not shut down.
+    Laminar.startSpan({ name: "after" }).end();
+    await Laminar.flush();
+    assert.deepEqual(
+      laminarExporter.getFinishedSpans().map((s) => s.name),
+      ["batched", "after"],
+    );
+  });
 });
