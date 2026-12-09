@@ -306,6 +306,49 @@ void describe("Stream Caching", () => {
     ]);
   });
 
+  void it("maps next-prompt providerOptions back to providerMetadata", () => {
+    const wrappedModel = new LaminarLanguageModelV3(createMockModelV3() as any);
+    const output = JSON.stringify([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "reasoning",
+            text: "Thinking.",
+            providerOptions: { anthropic: { signature: "sig-1" } },
+          },
+          {
+            type: "tool-call",
+            toolCallId: "call-123",
+            toolName: "get_weather",
+            input: '{"location":"SF"}',
+            providerOptions: { anthropic: { caller: { type: "direct" } } },
+          },
+        ],
+      },
+    ]);
+    const parsed = (wrappedModel as any).parseCachedSpan({
+      name: "",
+      input: "",
+      output,
+      attributes: { "ai.response.finishReason": "tool-calls" },
+    });
+    assert.deepStrictEqual(parsed.content, [
+      {
+        type: "reasoning",
+        text: "Thinking.",
+        providerMetadata: { anthropic: { signature: "sig-1" } },
+      },
+      {
+        type: "tool-call",
+        toolCallId: "call-123",
+        toolName: "get_weather",
+        input: '{"location":"SF"}',
+        providerMetadata: { anthropic: { caller: { type: "direct" } } },
+      },
+    ]);
+  });
+
   void it("threads provider fields onto rebuilt stream parts (LAM-1922)", async () => {
     const wrappedModel = new LaminarLanguageModelV3(createMockModelV3() as any);
     const content = [
