@@ -29,7 +29,7 @@ Same as Python `runs.py`:
 - Times: JS `start_time` is an ISO string whose last three microsecond digits are an ordering counter (kept as a sub-millisecond fraction); `end_time` is epoch milliseconds. End is clamped to start.
 - Nesting, glue runs (nested `RunnableSequence` / `RunnableLambda` and `langsmith:hidden` runs, e.g. LangGraph's `__start__`), distributed parents and parent paths: as in Python.
 
-## Runs that never end (`endOpenRuns`, `exit.ts`)
+## Runs that never end (`endOpenRuns`, `../shared/exit.ts`)
 
 LangSmith sends a run's create at its start, so after an exit mid-run it keeps the run as in progress. Laminar records a run when it ends, so without this the run would be missing entirely (its finished children were recorded, as orphans). `recorder.endOpenRuns()` emits every open run, latest first so children end before parents, with end = now, no output, and `langsmith.run.incomplete: true` (not ERROR: an abandoned generator isn't a failure). The runs move to the finished map, so an update that still arrives is ignored. Same in Python (`end_open_runs`, `atexit`). When it runs:
 

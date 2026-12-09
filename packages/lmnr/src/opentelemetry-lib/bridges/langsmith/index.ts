@@ -15,12 +15,12 @@ import { errorMessage } from "@lmnr-ai/types";
 
 import { initializeLogger } from "../../../utils";
 import { getSpanProcessor } from "../../tracing/index";
+import { ExitHooks } from "../shared/exit";
 import {
   type Bridge,
   type BridgeContext,
   type InstrumentationKey,
 } from "../types";
-import { ExitHooks } from "./exit";
 import { LangSmithRunRecorder } from "./runs";
 import { LangSmithTap, langsmithCopies } from "./tap";
 
@@ -89,6 +89,7 @@ export class LangSmithBridge implements Bridge {
     // pending streams, which never finish once the process is exiting (Ctrl-C
     // mid-response), and would outlast the signal path's 3 s cap.
     this.exitHooks = new ExitHooks(
+      "LangSmith bridge",
       () => recorder.endOpenRuns(),
       async () => {
         await getSpanProcessor()?.forceFlush();
