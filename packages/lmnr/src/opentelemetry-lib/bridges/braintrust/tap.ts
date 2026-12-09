@@ -132,15 +132,16 @@ export class BraintrustTap {
   }
 
   /**
-   * Flush Braintrust's background loggers, as Braintrust's own `beforeExit`
-   * handler would (only those that registered it, i.e. not created with
-   * `noExitFlush`), so their last rows reach the recorder before Laminar's
-   * exit flush.
+   * Flush Braintrust's background loggers, so their queued rows reach the
+   * recorder. At exit (`atExit`), only as Braintrust's own `beforeExit`
+   * handler would: those that registered it, i.e. not created with
+   * `noExitFlush`. An explicit `Laminar.flush()` / `shutdown()` isn't an
+   * exit, so it flushes them all, as their own timer eventually would.
    */
-  async flushLoggers(): Promise<void> {
+  async flushLoggers({ atExit }: { atExit: boolean }): Promise<void> {
     await Promise.all(
       [...this.loggers]
-        .filter((bg) => bg.exitFlushRegistered !== false)
+        .filter((bg) => !atExit || bg.exitFlushRegistered !== false)
         .map(async (bg) => {
           try {
             await bg.flush();

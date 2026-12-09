@@ -939,6 +939,28 @@ void describe("Braintrust bridge (live)", () => {
     );
   });
 
+  void it("flushes a noExitFlush logger on Laminar.flush()", async () => {
+    initLaminar();
+    const { logger } = track(await newLogger());
+    // What `noExitFlush` leaves on the background logger: serverless and
+    // edge apps, the ones that most need `Laminar.flush()`, often set it.
+    const state = (globalThis as unknown as Record<symbol, any>)[stateKey()];
+    const background = state.httpLogger();
+    const registered = background.exitFlushRegistered;
+    background.exitFlushRegistered = false;
+    try {
+      logger.startSpan({ name: "queued", event: { input: "q" } }).end();
+      assert.deepStrictEqual(lmSpans(), []);
+      await Laminar.flush();
+      assert.deepStrictEqual(
+        lmSpans().map((s) => s.name),
+        ["queued"],
+      );
+    } finally {
+      background.exitFlushRegistered = registered;
+    }
+  });
+
   void it("restores Braintrust's logger and state slot on shutdown", async () => {
     const { logger } = track(await newLogger());
     const global = globalThis as unknown as Record<symbol, any>;

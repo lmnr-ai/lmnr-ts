@@ -131,7 +131,7 @@ export class BraintrustBridge implements Bridge {
     this.exitHooks = new ExitHooks(
       "Braintrust bridge",
       async () => {
-        await tap.flushLoggers();
+        await tap.flushLoggers({ atExit: true });
         recorder.endOpenSpans();
         // Everything emitted, including the spans Braintrust's flush just
         // finished, so the processor is flushed whenever there is any.
@@ -153,7 +153,7 @@ export class BraintrustBridge implements Bridge {
    */
   async onFlush(): Promise<void> {
     try {
-      await this.tap?.flushLoggers();
+      await this.tap?.flushLoggers({ atExit: false });
     } catch (e) {
       logger.debug(
         `Laminar braintrust bridge: flushing Braintrust failed: ${errorMessage(e)}`,
@@ -169,7 +169,7 @@ export class BraintrustBridge implements Bridge {
    */
   async onShutdown(): Promise<void> {
     try {
-      await this.tap?.flushLoggers();
+      await this.tap?.flushLoggers({ atExit: false });
       const ended = this.recorder?.endOpenSpans() ?? 0;
       if (ended > 0) {
         logger.debug(`Laminar braintrust bridge: ${ended} spans had not ended`);
