@@ -102,6 +102,32 @@ export const buildVerbatimOutputMessages = (
   return toJson([{ role: "assistant", content }]);
 };
 
+// Tool-call fields the AI SDK copies from the tool definition for UIs
+// (`parseToolCall`). They never reach the model: `toResponseMessages` drops
+// them when it builds the next step's prompt, so recording them makes the LLM
+// output differ from its copy in the next input and the server stores the
+// turn twice. Debug replay re-derives them from the tool definitions.
+const TOOL_CALL_DISPLAY_KEYS = ["title", "toolMetadata", "dynamic"];
+
+// `gen_ai.output.messages` for an LLM span: the verbatim content minus the
+// tool-call display fields. Everything else stays, `providerMetadata` above
+// all: debug replay rebuilds the response from it.
+export const buildLlmOutputMessages = (
+  content: any[] | undefined,
+): string | undefined =>
+  buildVerbatimOutputMessages(
+    content?.map((part) =>
+      part?.type === "tool-call" &&
+      TOOL_CALL_DISPLAY_KEYS.some((key) => key in part)
+        ? Object.fromEntries(
+            Object.entries(part).filter(
+              ([key]) => !TOOL_CALL_DISPLAY_KEYS.includes(key),
+            ),
+          )
+        : part,
+    ),
+  );
+
 // Fallback output shape for paths where the verbatim provider content is not
 // available (buffered stream deltas on aborted/errored streams, objectText on
 // generateObject/streamObject): a single verbatim-style text part.

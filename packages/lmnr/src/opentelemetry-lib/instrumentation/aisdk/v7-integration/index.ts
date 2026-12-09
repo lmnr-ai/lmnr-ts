@@ -77,6 +77,7 @@ import {
   applyRequestModelAttributes,
   applyUsageToSpan,
   buildDecisionInputMessages,
+  buildLlmOutputMessages,
   buildTextOutputMessages,
   buildVerbatimOutputMessages,
   compareHrTime,
@@ -410,9 +411,9 @@ export class LaminarAiSdkTelemetry {
     applyUsageToSpan(span, event.usage);
 
     if (this.recordOutputs) {
-      // Verbatim provider content: `event.content` is the LanguageModelContent
-      // array exactly as returned, wrapped in one assistant message.
-      const outputMessages = buildVerbatimOutputMessages(
+      // Provider content: `event.content` as returned, wrapped in one
+      // assistant message, minus the tool-call display fields.
+      const outputMessages = buildLlmOutputMessages(
         Array.isArray(event.content) ? (event.content as any[]) : undefined,
       );
       if (outputMessages) {
