@@ -409,6 +409,34 @@ void describe("AI SDK v7 LaminarTelemetry integration", () => {
         invalid: true,
         error: { name: "AI_NoSuchToolError" },
       },
+      {
+        type: "file",
+        file: { base64: "aGVsbG8=", mediaType: "image/png" },
+        providerMetadata: { a: { f: 1 } },
+      },
+      {
+        type: "tool-result",
+        toolCallId: "ws1",
+        toolName: "web_search",
+        input: { query: "q" },
+        output: [{ url: "u" }],
+        providerExecuted: true,
+      },
+      {
+        type: "tool-error",
+        toolCallId: "ws2",
+        toolName: "web_search",
+        input: { query: "q2" },
+        error: { error: "boom" },
+        providerExecuted: true,
+      },
+      {
+        type: "tool-result",
+        toolCallId: "tc-0",
+        toolName: "local",
+        input: {},
+        output: "ran locally",
+      },
     ];
 
     tel.onStart(mkStartEvent(callId));
@@ -451,6 +479,24 @@ void describe("AI SDK v7 LaminarTelemetry integration", () => {
               toolCallId: "tc-2",
               toolName: "nope",
               input: {},
+            },
+            {
+              type: "file",
+              data: { type: "data", data: "aGVsbG8=" },
+              mediaType: "image/png",
+              providerOptions: { a: { f: 1 } },
+            },
+            {
+              type: "tool-result",
+              toolCallId: "ws1",
+              toolName: "web_search",
+              output: { type: "json", value: [{ url: "u" }] },
+            },
+            {
+              type: "tool-result",
+              toolCallId: "ws2",
+              toolName: "web_search",
+              output: { type: "error-json", value: { error: "boom" } },
             },
           ],
         },

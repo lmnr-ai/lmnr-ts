@@ -139,8 +139,49 @@ const toPromptParts = (part: any): any[] => {
           providerOptions,
         },
       ];
+    case "file":
+    case "reasoning-file":
+      // A `GeneratedFile`, re-sent as base64 inline data.
+      return [
+        {
+          type: part.type,
+          data: { type: "data", data: part.file?.base64 },
+          mediaType: part.file?.mediaType,
+          providerOptions,
+        },
+      ];
+    case "tool-result":
+    case "tool-error":
+      // Only results of tools the provider ran stay in the assistant turn.
+      // A tool's own `toModelOutput` is not applied here.
+      if (!part.providerExecuted) return [];
+      return [
+        {
+          type: "tool-result",
+          toolCallId: part.toolCallId,
+          toolName: part.toolName,
+          output:
+            part.type === "tool-error"
+              ? { type: "error-json", value: toJsonValue(part.error) }
+              : typeof part.output === "string"
+                ? { type: "text", value: part.output }
+                : { type: "json", value: toJsonValue(part.output) },
+          providerOptions,
+        },
+      ];
     default:
       return [providerOptions == null ? rest : { ...rest, providerOptions }];
+  }
+};
+
+// The AI SDK's own `toJSONValue` for tool outputs: a plain JSON round trip.
+const toJsonValue = (value: unknown): unknown => {
+  if (value === undefined) return null;
+  try {
+    const serialized = JSON.stringify(value);
+    return serialized === undefined ? null : JSON.parse(serialized);
+  } catch {
+    return null;
   }
 };
 
