@@ -30,21 +30,27 @@ const BRIDGES = new Map<string, () => Bridge>([
   ["openinference", () => new OpenInferenceBridge()],
 ] satisfies [LaminarBridge, () => Bridge][]);
 
+/** Other names for a bridge, resolved before deduplication. */
+const ALIASES = new Map<string, LaminarBridge>([
+  ["arize", "openinference"],
+] satisfies [LaminarBridge, LaminarBridge][]);
+
 /**
  * The requested bridges that are known and whose SDK is installed in a
- * supported version, deduplicated. Unknown or unavailable ones are logged and
- * dropped.
+ * supported version, deduplicated (an alias and its bridge count once).
+ * Unknown or unavailable ones are logged and dropped.
  */
 export const resolveBridges = (
   names: readonly string[] | undefined,
 ): Bridge[] => {
   const bridges: Bridge[] = [];
-  for (const name of new Set(names ?? [])) {
+  const canonical = (names ?? []).map((name) => ALIASES.get(name) ?? name);
+  for (const name of new Set(canonical)) {
     const factory = BRIDGES.get(name);
     if (!factory) {
       logger.warn(
         `Unknown Laminar bridge "${name}". ` +
-          `Supported: ${[...BRIDGES.keys()].join(", ")}.`,
+          `Supported: ${[...BRIDGES.keys(), ...ALIASES.keys()].join(", ")}.`,
       );
       continue;
     }

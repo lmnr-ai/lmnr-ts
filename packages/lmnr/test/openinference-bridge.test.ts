@@ -30,6 +30,7 @@ import {
 } from "@opentelemetry/sdk-trace";
 
 import { Laminar, LaminarSpanProcessor } from "../src/index";
+import { resolveBridges } from "../src/opentelemetry-lib/bridges";
 import { translateOpenInferenceAttributes } from "../src/opentelemetry-lib/bridges/openinference/translate";
 
 type Payloads = Record<
@@ -211,7 +212,7 @@ void describe("openinference bridge", () => {
   );
   let laminarExporter = new InMemorySpanExporter();
 
-  const initLaminar = () => {
+  const initLaminar = (bridge: "openinference" | "arize" = "openinference") => {
     laminarExporter = new InMemorySpanExporter();
     Laminar.initialize({
       projectApiKey: "test",
@@ -219,7 +220,7 @@ void describe("openinference bridge", () => {
         exporter: laminarExporter,
         disableBatch: true,
       }),
-      bridges: ["openinference"],
+      bridges: [bridge],
     });
   };
 
@@ -328,6 +329,31 @@ void describe("openinference bridge", () => {
     runScenario();
     assert.equal(laminarExporter.getFinishedSpans().length, 6);
     assert.equal(second.exporter.getFinishedSpans().length, 3);
+  });
+
+  void it('accepts "arize" as an alias, installed once next to "openinference"', () => {
+    assert.deepEqual(
+      resolveBridges(["arize"]).map((b) => b.name),
+      ["openinference"],
+    );
+    assert.deepEqual(
+      resolveBridges(["arize", "openinference"]).map((b) => b.name),
+      ["openinference"],
+    );
+
+    const { provider } = sourceProvider();
+    trace.setGlobalTracerProvider(provider);
+    initLaminar("arize");
+    assert.equal(
+      (provider as any)._activeSpanProcessor._spanProcessors.length,
+      2,
+    );
+    runScenario();
+    const spans = laminarExporter.getFinishedSpans();
+    assert.equal(spans.length, 3);
+    for (const span of spans) {
+      assert.equal(span.attributes["lmnr.span.bridge.name"], "openinference");
+    }
   });
 
   void it("leaves a provider that already exports to Laminar alone", () => {

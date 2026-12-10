@@ -225,7 +225,7 @@ export class Laminar {
    * without changing what LangSmith receives. `"braintrust"` records every span the
    * `braintrust` SDK logs to a project (`traced`, `wrapOpenAI`, `wrapAnthropic`, ...)
    * as a Laminar span, without changing what Braintrust receives. `"openinference"`
-   * (Arize AX, Arize Phoenix) copies every span of the global OpenTelemetry tracer
+   * (Arize AX, Arize Phoenix; `"arize"` is an alias) copies every span of the global OpenTelemetry tracer
    * provider, where `@arizeai/openinference-*` instrumentations write, into Laminar with
    * openinference's attributes translated; the provider's own exporters are untouched.
    * The Langfuse and openinference bridges turn on `inheritGlobalContext`. Unless `instrumentModules` is passed, Laminar's own LLM
