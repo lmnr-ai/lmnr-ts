@@ -17,7 +17,6 @@
  */
 import { errorMessage } from "@lmnr-ai/types";
 import {
-  type Attributes,
   type AttributeValue,
   type Context,
   context as otelContext,
@@ -29,6 +28,7 @@ import {
 
 import { initializeLogger } from "../../../utils";
 import { type LaminarSpanProcessor } from "../../tracing/processor";
+import { endCopy, type SdkSpan, startShadow } from "../shared/mirror";
 import {
   type Bridge,
   type BridgeContext,
@@ -78,19 +78,6 @@ const providerDescriptor = (
     : undefined;
 };
 
-type SdkSpan = Span & {
-  name?: string;
-  attributes?: Attributes;
-  events?: unknown[];
-  status?: { code?: number; message?: string };
-  endTime?: unknown;
-  // OTel JS v2+ / v1.
-  parentSpanContext?: unknown;
-  parentSpanId?: string;
-  instrumentationScope?: { name?: string; version?: string };
-  instrumentationLibrary?: { name?: string; version?: string };
-};
-
 const defineOwn = (target: object, key: PropertyKey, value: unknown) => {
   Object.defineProperty(target, key, {
     value,
@@ -118,30 +105,9 @@ const mirrorSpan = (
     return;
   }
 
-  // Attributes Laminar's onStart writes (path, ids path, sdk version,
-  // association properties). Kept for the copy that reaches onEnd.
-  const laminarAttributes: Record<string, AttributeValue> = {};
-  const shadowAttributes: Record<string, AttributeValue | undefined> = {
-    ...(span.attributes ?? {}),
-  };
-  const shadow = Object.create(span) as SdkSpan;
-  defineOwn(shadow, "attributes", shadowAttributes);
-  const setAttribute = (key: string, value: AttributeValue | undefined) => {
-    if (value !== undefined && value !== null) {
-      laminarAttributes[key] = value;
-      shadowAttributes[key] = value;
-    }
-    return shadow;
-  };
-  defineOwn(shadow, "setAttribute", setAttribute);
-  defineOwn(shadow, "setAttributes", (attrs: Attributes) => {
-    for (const [key, value] of Object.entries(attrs ?? {})) {
-      setAttribute(key, value);
-    }
-    return shadow;
-  });
+  let laminarAttributes: Record<string, AttributeValue>;
   try {
-    processor.onStart(shadow, parentContext);
+    laminarAttributes = startShadow(span, parentContext, processor);
   } catch (e) {
     logger.debug(`Laminar langfuse bridge onStart failed: ${errorMessage(e)}`);
     return;
@@ -179,43 +145,21 @@ const endMirror = (
   laminarAttributes: Record<string, AttributeValue>,
   processor: LaminarSpanProcessor,
 ): void => {
-  const attributes = span.attributes ?? {};
   const scope = span.instrumentationScope ?? span.instrumentationLibrary;
   const translated = translateLangfuseSpan(
-    attributes,
+    span.attributes ?? {},
     span.status,
     scope?.version,
     Boolean(span.parentSpanContext ?? span.parentSpanId),
   );
-  const copyAttributes: Record<string, AttributeValue | undefined> = {
-    ...attributes,
-    ...laminarAttributes,
-    ...translated.attributes,
-  };
-  for (const [key, value] of Object.entries(copyAttributes)) {
-    if (value === undefined) delete copyAttributes[key];
-  }
-  const copy = Object.create(span) as SdkSpan;
-  defineOwn(copy, "attributes", copyAttributes);
-  const events = span.events ?? [];
-  if (
-    translated.errorMessage !== undefined &&
-    !events.some((e: any) => e?.name === "exception")
-  ) {
-    defineOwn(copy, "events", [
-      ...events,
-      {
-        name: "exception",
-        attributes: {
-          "exception.type": "Error",
-          "exception.message": translated.errorMessage,
-        },
-        time: span.endTime,
-        droppedAttributesCount: 0,
-      },
-    ]);
-  }
-  processor.onEnd(copy);
+  processor.onEnd(
+    endCopy(
+      span,
+      laminarAttributes,
+      translated.attributes,
+      translated.errorMessage,
+    ),
+  );
 };
 
 class BridgeTracer implements Tracer {

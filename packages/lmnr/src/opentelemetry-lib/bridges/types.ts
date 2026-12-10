@@ -4,8 +4,15 @@ import { type LaminarSpanProcessor } from "../tracing/processor";
 /**
  * Third-party tracing SDKs (source SDKs) whose spans Laminar can receive
  * alongside the source SDK's own backend: `Laminar.initialize({ bridges: ["langfuse"] })`.
+ * `"arize"` is an alias of `"openinference"` (Arize AX and Arize Phoenix trace
+ * through openinference).
  */
-export type LaminarBridge = "braintrust" | "langfuse" | "langsmith";
+export type LaminarBridge =
+  | "arize"
+  | "braintrust"
+  | "langfuse"
+  | "langsmith"
+  | "openinference";
 
 /** A key of `instrumentModules`, i.e. one Laminar auto-instrumentation. */
 export type InstrumentationKey = keyof NonNullable<

@@ -64,6 +64,18 @@ const normalizePart = (part: unknown): unknown[] => {
     return text ? [{ type: "reasoning", text }] : [];
   }
   if (kind === "redacted_thinking") return [];
+  // openinference message contents: `{message_content: {type, text}}`, and
+  // `{message_content: {type: "tool_use"}, tool_call: {...}}` for Anthropic.
+  if (kind === undefined && isObject(part.message_content)) {
+    if (isObject(part.tool_call)) {
+      const fn = isObject(part.tool_call.function)
+        ? part.tool_call.function
+        : {};
+      return [toolCallPart(part.tool_call.id, fn.name, fn.arguments)];
+    }
+    if (part.message_content.type === "tool_use") return [];
+    return normalizePart(part.message_content);
+  }
   return [part];
 };
 
