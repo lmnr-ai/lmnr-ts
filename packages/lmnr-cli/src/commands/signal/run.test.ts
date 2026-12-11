@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { loadItems, loadSignals } from "./run";
+import { handleSignalRun, loadItems, loadSignals } from "./run";
 
 const atif = { steps: [{ step_id: 1, source: "user", message: "hi" }] };
 
@@ -48,5 +48,32 @@ void describe("loadSignals", () => {
     );
     expect(await loadSignals(join(dir, "list.json"))).toEqual([signal]);
     expect(await loadSignals(join(dir, "object.yaml"))).toEqual([signal]);
+  });
+});
+
+void describe("handleSignalRun", () => {
+  void it("refuses an --out path it cannot write before sending anything", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
+    await writeFile(
+      join(dir, "signals.json"),
+      JSON.stringify([{ type: "llm", name: "x", prompt: "p" }]),
+    );
+    await writeFile(join(dir, "a.json"), JSON.stringify(atif));
+    let sent = false;
+    const client = {
+      signals: {
+        run: () => {
+          sent = true;
+          return (async function* () {})();
+        },
+      },
+    } as unknown as Parameters<typeof handleSignalRun>[0];
+    await expect(
+      handleSignalRun(client, join(dir, "a.json"), {
+        signals: join(dir, "signals.json"),
+        out: join(dir, "missing", "results.jsonl"),
+      } as Parameters<typeof handleSignalRun>[2]),
+    ).rejects.toThrow("Cannot write --out");
+    expect(sent).toBe(false);
   });
 });

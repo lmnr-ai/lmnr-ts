@@ -1,6 +1,6 @@
 import { createWriteStream, type WriteStream } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
+import { access, constants, readdir, readFile, stat } from "node:fs/promises";
+import { basename, dirname, extname, join } from "node:path";
 
 import {
   type InlineSignal,
@@ -128,20 +128,29 @@ export const handleSignalRun = async (
   const items = await loadItems(input);
   const maxCostUsd = parseMaxCost(opts.maxCost);
   const total = items.length * signals.length;
+  if (opts.out) await checkWritable(opts.out);
   const progress = process.stderr.isTTY && !opts.json;
   say(
     `Running ${signals.length} signals on ${items.length} items (${total} runs)`,
   );
 
+  // Ctrl-C, or a failed write, closes the request, and the server stops the runs not yet
+  // finished.
+  const abort = new AbortController();
   // Opened at the first line, so a request the server refuses leaves an existing file alone.
   let out: WriteStream | undefined;
+  let writeError: Error | undefined;
   const write = (text: string) => {
     if (!opts.out) return emitData(text);
-    out ??= createWriteStream(opts.out);
+    if (!out) {
+      out = createWriteStream(opts.out);
+      out.on("error", (error) => {
+        writeError ??= error;
+        abort.abort();
+      });
+    }
     out.write(text);
   };
-  // Ctrl-C closes the request, and the server stops the runs not yet finished.
-  const abort = new AbortController();
   const onInterrupt = () => abort.abort();
   process.once("SIGINT", onInterrupt);
   const startedAt = Date.now();
@@ -180,6 +189,11 @@ export const handleSignalRun = async (
     `${done - failed} answered, ${failed} failed` +
     (opts.out ? ` → ${opts.out}` : "");
   say(summary);
+  if (writeError) {
+    throw invalidSignalRunInput(
+      `Could not write ${opts.out}: ${writeError.message}; the runs not yet finished were cancelled`,
+    );
+  }
   if (abort.signal.aborted) {
     throw signalRunInterrupted(
       "Stopped; the runs not yet finished were cancelled",
@@ -203,6 +217,25 @@ export const handleSignalRun = async (
  */
 const flush = (out: WriteStream | undefined): Promise<void> =>
   new Promise((resolve) => {
-    if (out) out.end(() => resolve());
-    else process.stdout.write("", () => resolve());
+    if (!out) {
+      process.stdout.write("", () => resolve());
+      return;
+    }
+    // "close" follows both a clean end and an error, so a failed file never hangs here.
+    out.once("close", () => resolve());
+    if (out.destroyed) resolve();
+    else out.end();
   });
+
+/** Fails before the run starts, so a bad --out path costs no signal runs. */
+const checkWritable = async (path: string): Promise<void> => {
+  const existing = await stat(path).catch(() => undefined);
+  try {
+    if (existing?.isDirectory()) throw new Error("it is a folder");
+    await access(existing ? path : dirname(path), constants.W_OK);
+  } catch (error) {
+    throw invalidSignalRunInput(
+      `Cannot write --out ${path}: ${(error as Error).message}`,
+    );
+  }
+};
