@@ -34,6 +34,46 @@ export interface CreateSignalOptions {
 }
 
 /**
+ * A signal defined inline in a `run` request, in the wire shape: a `decision`
+ * (one boolean or enum answer) or an `llm` signal (a payload of its
+ * `output_schema`, or null when nothing is found).
+ */
+export type InlineSignal = Record<string, unknown> & {
+  type: string;
+  name: string;
+  prompt: string;
+};
+
+export interface SignalRunItem {
+  id: string;
+  /** An ATIF trajectory. */
+  trajectory: unknown;
+}
+
+export interface RunSignalsOptions {
+  signals: InlineSignal[];
+  items: SignalRunItem[];
+  /** The server refuses the request when its cost estimate is above this. */
+  maxCostUsd?: number;
+  signal?: AbortSignal;
+}
+
+/** One response line: the answer of one signal on one item. */
+export type SignalRunLine =
+  | { id: string; signal: string; result: unknown }
+  | { id: string; signal: string; error: { code: string; message: string } };
+
+/** A 400 from `run`: the server checks the whole request before it runs anything. */
+export class InvalidSignalRunError extends Error {
+  constructor(
+    message: string,
+    public readonly details: string[],
+  ) {
+    super(message);
+  }
+}
+
+/**
  * A partial patch. Every field is optional and an ABSENT field leaves the stored
  * value alone. `sampleRate: null` clears sampling, `filters: []` clears filters.
  * `llmProfileId` + `model` must be sent together to re-route; the wire has no
@@ -183,5 +223,58 @@ export class SignalsResource extends BaseResource {
       await this.handleErrorMessage(response);
     }
     return response.json() as Promise<SignalBackfillResult>;
+  }
+
+  /**
+   * Runs every signal on every item (`POST /signals/run`) and yields one line
+   * per item × signal as each run finishes. The request stays open until the
+   * last line; aborting it stops the runs that have not finished.
+   */
+  public async *run(options: RunSignalsOptions): AsyncGenerator<SignalRunLine> {
+    const response = await fetch(
+      `${this.baseHttpUrl}${this.apiPrefix}/signals/run`,
+      {
+        method: "POST",
+        headers: { ...this.headers(), Accept: "application/x-ndjson" },
+        body: JSON.stringify({
+          signals: options.signals,
+          items: options.items,
+          max_cost_usd: options.maxCostUsd,
+        }),
+        signal: options.signal,
+      },
+    );
+    if (response.status === 400) {
+      const text = await response.text();
+      let body: { error?: unknown; details?: unknown } = {};
+      try {
+        body = JSON.parse(text) as typeof body;
+      } catch {
+        // Not JSON: actix rejected the body before the handler ran.
+      }
+      const details = Array.isArray(body.details)
+        ? body.details.map(String)
+        : [];
+      throw new InvalidSignalRunError(
+        typeof body.error === "string" ? body.error : text,
+        details,
+      );
+    }
+    if (!response.ok || !response.body) {
+      await this.handleErrorMessage(response);
+    }
+    const decoder = new TextDecoder();
+    let buffered = "";
+    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+      buffered += decoder.decode(chunk, { stream: true });
+      let newline = buffered.indexOf("\n");
+      while (newline >= 0) {
+        const line = buffered.slice(0, newline).trim();
+        buffered = buffered.slice(newline + 1);
+        if (line) yield JSON.parse(line) as SignalRunLine;
+        newline = buffered.indexOf("\n");
+      }
+    }
+    if (buffered.trim()) yield JSON.parse(buffered) as SignalRunLine;
   }
 }

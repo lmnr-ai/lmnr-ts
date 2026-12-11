@@ -64,6 +64,11 @@ export const laminarKeyRejected = (m: string) =>
   new CliError("laminar_key_rejected", 24, m);
 export const laminarUnreachable = (m: string) =>
   new CliError("laminar_unreachable", 24, m);
+// `signal run`: a bad input or signals file, or runs that ended with an error.
+export const invalidSignalRunInput = (m: string) =>
+  new CliError("invalid_signal_run_input", 25, m);
+export const signalRunsFailed = (m: string) =>
+  new CliError("signal_runs_failed", 26, m);
 // Eval dataset API failures without an exit code of their own.
 export const storageNotConfigured = (m: string) =>
   new CliError("storage_not_configured", 1, m);

@@ -1,0 +1,178 @@
+import { createWriteStream } from "node:fs";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { basename, extname, join } from "node:path";
+
+import {
+  type InlineSignal,
+  InvalidSignalRunError,
+  type LaminarClient,
+  type SignalRunItem,
+} from "@lmnr-ai/client";
+import { parse as parseYaml } from "yaml";
+
+import type { GlobalOpts } from "../../auth/with-client";
+import { invalidSignalRunInput, signalRunsFailed } from "../../errors";
+import { emitData, emitErr } from "../../utils/output";
+
+type SignalRunOpts = GlobalOpts & {
+  signals: string;
+  maxCost?: string;
+  out?: string;
+};
+
+/** Human-facing lines go to stderr, so stdout stays one result line per run. */
+const say = (line: string): void => emitErr(`${line}\n`);
+
+const formatDuration = (ms: number): string => {
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+};
+
+/**
+ * Reads the signals file: YAML or JSON, either a list or `{signals: [...]}`.
+ * Only the shape is checked here; the server validates each signal and its 400
+ * names the one that is wrong.
+ */
+export const loadSignals = async (path: string): Promise<InlineSignal[]> => {
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(await readFile(path, "utf8"));
+  } catch (error) {
+    throw invalidSignalRunInput(
+      `Could not read signals from ${path}: ${(error as Error).message}`,
+    );
+  }
+  const list =
+    parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as { signals?: unknown }).signals
+      : parsed;
+  if (!Array.isArray(list) || list.length === 0) {
+    throw invalidSignalRunInput(
+      `${path} must hold a non-empty list of signals, or {signals: [...]}`,
+    );
+  }
+  return list as InlineSignal[];
+};
+
+const parseJson = (text: string, where: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw invalidSignalRunInput(
+      `${where} is not valid JSON: ${(error as Error).message}`,
+    );
+  }
+};
+
+/**
+ * The items to run: a `.jsonl` file with one `{"id", "trajectory"}` object per
+ * line, an ATIF `.json` file, or a folder of them. An ATIF file's id is its
+ * file name.
+ */
+export const loadItems = async (path: string): Promise<SignalRunItem[]> => {
+  const info = await stat(path).catch(() => {
+    throw invalidSignalRunInput(`${path} does not exist`);
+  });
+  if (info.isFile() && extname(path) === ".jsonl") {
+    const lines = (await readFile(path, "utf8")).split("\n");
+    return lines.flatMap((line, index) =>
+      line.trim()
+        ? [parseJson(line, `${path}:${index + 1}`) as SignalRunItem]
+        : [],
+    );
+  }
+  const files = info.isDirectory()
+    ? (await readdir(path))
+        .filter((name) => extname(name) === ".json")
+        .sort()
+        .map((name) => join(path, name))
+    : extname(path) === ".json"
+      ? [path]
+      : [];
+  if (files.length === 0) {
+    throw invalidSignalRunInput(
+      `${path}: expected a .jsonl file, an ATIF .json file, or a folder of ATIF .json files`,
+    );
+  }
+  return Promise.all(
+    files.map(async (file) => ({
+      id: basename(file, ".json"),
+      trajectory: parseJson(await readFile(file, "utf8"), file),
+    })),
+  );
+};
+
+const parseMaxCost = (value: string | undefined): number | undefined => {
+  if (value === undefined) return undefined;
+  const usd = Number(value);
+  if (!(usd > 0)) {
+    throw invalidSignalRunInput(
+      `--max-cost must be a positive number of USD, got "${value}"`,
+    );
+  }
+  return usd;
+};
+
+export const handleSignalRun = async (
+  client: LaminarClient,
+  input: string,
+  opts: SignalRunOpts,
+): Promise<void> => {
+  const signals = await loadSignals(opts.signals);
+  const items = await loadItems(input);
+  const maxCostUsd = parseMaxCost(opts.maxCost);
+  const total = items.length * signals.length;
+  const progress = process.stderr.isTTY && !opts.json;
+  say(
+    `Running ${signals.length} signals on ${items.length} items (${total} runs)`,
+  );
+
+  const out = opts.out ? createWriteStream(opts.out) : undefined;
+  const write = (text: string) => (out ? out.write(text) : emitData(text));
+  // Ctrl-C closes the request, and the server stops the runs not yet finished.
+  const abort = new AbortController();
+  const onInterrupt = () => abort.abort();
+  process.once("SIGINT", onInterrupt);
+  const startedAt = Date.now();
+  let done = 0;
+  let failed = 0;
+  try {
+    for await (const line of client.signals.run({
+      signals,
+      items,
+      maxCostUsd,
+      signal: abort.signal,
+    })) {
+      done += 1;
+      if ("error" in line) failed += 1;
+      write(`${JSON.stringify(line)}\n`);
+      if (progress) {
+        emitErr(
+          `\r\x1b[2K${done}/${total} done, ${failed} failed   ${formatDuration(Date.now() - startedAt)}`,
+        );
+      }
+    }
+  } catch (error) {
+    if (error instanceof InvalidSignalRunError) {
+      throw invalidSignalRunInput(
+        [error.message, ...error.details.map((d) => `  ${d}`)].join("\n"),
+      );
+    }
+    throw error;
+  } finally {
+    process.removeListener("SIGINT", onInterrupt);
+    if (progress) emitErr("\n");
+    await new Promise<void>((resolve) =>
+      out ? out.end(() => resolve()) : resolve(),
+    );
+  }
+  say(
+    `${done} runs in ${formatDuration(Date.now() - startedAt)}: ${done - failed} answered, ${failed} failed` +
+      (opts.out ? ` → ${opts.out}` : ""),
+  );
+  if (failed > 0) {
+    throw signalRunsFailed(
+      `${failed} of ${done} runs ended with an error; see their "error" lines`,
+    );
+  }
+};
