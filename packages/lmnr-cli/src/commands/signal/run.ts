@@ -183,6 +183,7 @@ export const handleSignalRun = async (
     process.removeListener("SIGINT", onInterrupt);
     if (progress) emitErr("\n");
     await flush(out);
+    writeError ??= out?.errored ?? undefined;
   }
   const summary =
     `${done} of ${total} runs in ${formatDuration(Date.now() - startedAt)}: ` +
@@ -221,10 +222,14 @@ const flush = (out: WriteStream | undefined): Promise<void> =>
       process.stdout.write("", () => resolve());
       return;
     }
-    // "close" follows both a clean end and an error, so a failed file never hangs here.
+    // "close" comes after "error", so once it fires a failed write has been seen. `destroyed`
+    // is set before the error event, so it can't stand in for it.
+    if (out.closed) {
+      resolve();
+      return;
+    }
     out.once("close", () => resolve());
-    if (out.destroyed) resolve();
-    else out.end();
+    if (!out.writableEnded) out.end();
   });
 
 /** Fails before the run starts, so a bad --out path costs no signal runs. */

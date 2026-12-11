@@ -64,7 +64,9 @@ void describe("handleSignalRun", () => {
       signals: {
         run: () => {
           sent = true;
-          return (async function* () {})();
+          return (async function* () {
+            // Not reached: the --out check fails first.
+          })();
         },
       },
     } as unknown as Parameters<typeof handleSignalRun>[0];
