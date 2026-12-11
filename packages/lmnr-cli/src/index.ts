@@ -64,6 +64,7 @@ import {
   handleSignalUpdate,
   handleSignalVersions,
 } from "./commands/signal";
+import { handleSignalRun } from "./commands/signal/run";
 import { collectFlag } from "./commands/signal/validate";
 import { handleSkillAdd, handleSkillUpdate } from "./commands/skill";
 import { handleSqlQuery } from "./commands/sql";
@@ -370,6 +371,59 @@ Three separate things decide when a signal runs:
 Note --span-name (the TRIGGER, matched in the firing batch) and the span_names
 FILTER (matched anywhere in the trace) are different things.
 `;
+
+  signalCmd
+    .command("run")
+    .description(
+      "Run signals on agent trajectories and stream back one result per item and signal",
+    )
+    .argument(
+      "<input>",
+      'A .jsonl file ({"id", "trajectory"} per line), an ATIF .json file, or a folder of them',
+    )
+    .requiredOption(
+      "--signals <file>",
+      "YAML or JSON file with the signals to run on every trajectory",
+    )
+    .option(
+      "--max-cost <usd>",
+      "Refuse to start when the estimated cost is above this",
+    )
+    .option(
+      "--out <file>",
+      "Write the result lines to this file instead of stdout",
+    )
+    .action(withProjectClient(handleSignalRun))
+    .addHelpText(
+      "after",
+      `
+Signals file (YAML or JSON), a list or {signals: [...]}:
+
+  - type: decision            # one answer per trajectory
+    name: task_outcome
+    prompt: Did the agent complete the user's task?
+    output:
+      kind: enum              # or: kind: boolean
+      options:
+        - { value: success, description: The task was completed as asked. }
+        - { value: failure, description: The task was not completed. }
+  - type: llm                 # a payload, or null when nothing is found
+    name: main_error
+    prompt: Identify the most significant error the agent hit, if any.
+    output_schema:
+      type: object
+      properties:
+        category: { type: string }
+
+Each output line is {"id", "signal", "result"} or {"id", "signal", "error"},
+in the order the runs finish. The command waits until every run is done (up to
+30 minutes); Ctrl-C stops the runs that have not finished.
+
+Examples:
+  $ lmnr-cli signal run trajectories.jsonl --signals signals.yaml > results.jsonl
+  $ lmnr-cli signal run ./runs/ --signals signals.yaml --max-cost 5 --out results.jsonl
+`,
+    );
 
   signalCmd
     .command("list")
