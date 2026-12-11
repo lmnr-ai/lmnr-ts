@@ -1,4 +1,4 @@
-import { createWriteStream } from "node:fs";
+import { createWriteStream, type WriteStream } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 
@@ -11,7 +11,11 @@ import {
 import { parse as parseYaml } from "yaml";
 
 import type { GlobalOpts } from "../../auth/with-client";
-import { invalidSignalRunInput, signalRunsFailed } from "../../errors";
+import {
+  invalidSignalRunInput,
+  signalRunInterrupted,
+  signalRunsFailed,
+} from "../../errors";
 import { emitData, emitErr } from "../../utils/output";
 
 type SignalRunOpts = GlobalOpts & {
@@ -75,11 +79,13 @@ export const loadItems = async (path: string): Promise<SignalRunItem[]> => {
   });
   if (info.isFile() && extname(path) === ".jsonl") {
     const lines = (await readFile(path, "utf8")).split("\n");
-    return lines.flatMap((line, index) =>
+    const items = lines.flatMap((line, index) =>
       line.trim()
         ? [parseJson(line, `${path}:${index + 1}`) as SignalRunItem]
         : [],
     );
+    if (items.length === 0) throw invalidSignalRunInput(`${path} has no items`);
+    return items;
   }
   const files = info.isDirectory()
     ? (await readdir(path))
@@ -127,8 +133,13 @@ export const handleSignalRun = async (
     `Running ${signals.length} signals on ${items.length} items (${total} runs)`,
   );
 
-  const out = opts.out ? createWriteStream(opts.out) : undefined;
-  const write = (text: string) => (out ? out.write(text) : emitData(text));
+  // Opened at the first line, so a request the server refuses leaves an existing file alone.
+  let out: WriteStream | undefined;
+  const write = (text: string) => {
+    if (!opts.out) return emitData(text);
+    out ??= createWriteStream(opts.out);
+    out.write(text);
+  };
   // Ctrl-C closes the request, and the server stops the runs not yet finished.
   const abort = new AbortController();
   const onInterrupt = () => abort.abort();
@@ -158,21 +169,40 @@ export const handleSignalRun = async (
         [error.message, ...error.details.map((d) => `  ${d}`)].join("\n"),
       );
     }
-    throw error;
+    if (!abort.signal.aborted) throw error;
   } finally {
     process.removeListener("SIGINT", onInterrupt);
     if (progress) emitErr("\n");
-    await new Promise<void>((resolve) =>
-      out ? out.end(() => resolve()) : resolve(),
+    await flush(out);
+  }
+  const summary =
+    `${done} of ${total} runs in ${formatDuration(Date.now() - startedAt)}: ` +
+    `${done - failed} answered, ${failed} failed` +
+    (opts.out ? ` → ${opts.out}` : "");
+  say(summary);
+  if (abort.signal.aborted) {
+    throw signalRunInterrupted(
+      "Stopped; the runs not yet finished were cancelled",
     );
   }
-  say(
-    `${done} runs in ${formatDuration(Date.now() - startedAt)}: ${done - failed} answered, ${failed} failed` +
-      (opts.out ? ` → ${opts.out}` : ""),
-  );
+  if (done < total) {
+    throw signalRunsFailed(
+      `The response ended after ${done} of ${total} runs; the rest have no result`,
+    );
+  }
   if (failed > 0) {
     throw signalRunsFailed(
       `${failed} of ${done} runs ended with an error; see their "error" lines`,
     );
   }
 };
+
+/**
+ * Waits until every result line is written: the error path ends in
+ * `process.exit`, which does not wait for a piped stdout to drain.
+ */
+const flush = (out: WriteStream | undefined): Promise<void> =>
+  new Promise((resolve) => {
+    if (out) out.end(() => resolve());
+    else process.stdout.write("", () => resolve());
+  });

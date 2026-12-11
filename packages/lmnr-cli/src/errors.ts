@@ -69,6 +69,9 @@ export const invalidSignalRunInput = (m: string) =>
   new CliError("invalid_signal_run_input", 25, m);
 export const signalRunsFailed = (m: string) =>
   new CliError("signal_runs_failed", 26, m);
+// Ctrl-C: 130 is the shell's exit code for SIGINT.
+export const signalRunInterrupted = (m: string) =>
+  new CliError("signal_run_interrupted", 130, m);
 // Eval dataset API failures without an exit code of their own.
 export const storageNotConfigured = (m: string) =>
   new CliError("storage_not_configured", 1, m);

@@ -19,6 +19,13 @@ void describe("loadItems", () => {
     expect((await loadItems(file)).map((item) => item.id)).toEqual(["a", "b"]);
   });
 
+  void it("refuses a .jsonl file with no items", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
+    const file = join(dir, "empty.jsonl");
+    await writeFile(file, "\n\n");
+    await expect(loadItems(file)).rejects.toThrow("has no items");
+  });
+
   void it("names each ATIF file in a folder by its file name", async () => {
     const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
     await writeFile(join(dir, "run-2.json"), JSON.stringify(atif));
