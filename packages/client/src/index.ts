@@ -229,7 +229,7 @@ export {
   type InlineSignal,
   InvalidSignalRunError,
   type RunSignalsOptions,
-  type SignalRunItem,
   type SignalRunLine,
+  type SignalRunTrajectory,
   type UpdateSignalOptions,
 } from "./resources/signals";

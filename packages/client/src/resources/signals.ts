@@ -44,7 +44,7 @@ export type InlineSignal = Record<string, unknown> & {
   prompt: string;
 };
 
-export interface SignalRunItem {
+export interface SignalRunTrajectory {
   id: string;
   /** An ATIF trajectory. */
   trajectory: unknown;
@@ -52,13 +52,11 @@ export interface SignalRunItem {
 
 export interface RunSignalsOptions {
   signals: InlineSignal[];
-  items: SignalRunItem[];
-  /** The server refuses the request when its cost estimate is above this. */
-  maxCostUsd?: number;
+  trajectories: SignalRunTrajectory[];
   signal?: AbortSignal;
 }
 
-/** One response line: the answer of one signal on one item. */
+/** One response line: the answer of one signal on one trajectory. */
 export type SignalRunLine =
   | { id: string; signal: string; result: unknown }
   | { id: string; signal: string; error: { code: string; message: string } };
@@ -226,8 +224,8 @@ export class SignalsResource extends BaseResource {
   }
 
   /**
-   * Runs every signal on every item (`POST /signals/run`) and yields one line
-   * per item × signal as each run finishes. The request stays open until the
+   * Runs every signal on every trajectory (`POST /signals/run`) and yields one line
+   * per trajectory × signal as each run finishes. The request stays open until the
    * last line; aborting it stops the runs that have not finished.
    */
   public async *run(options: RunSignalsOptions): AsyncGenerator<SignalRunLine> {
@@ -238,8 +236,7 @@ export class SignalsResource extends BaseResource {
         headers: { ...this.headers(), Accept: "application/x-ndjson" },
         body: JSON.stringify({
           signals: options.signals,
-          items: options.items,
-          max_cost_usd: options.maxCostUsd,
+          trajectories: options.trajectories,
         }),
         signal: options.signal,
       },

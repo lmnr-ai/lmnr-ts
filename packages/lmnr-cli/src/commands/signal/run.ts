@@ -6,7 +6,7 @@ import {
   type InlineSignal,
   InvalidSignalRunError,
   type LaminarClient,
-  type SignalRunItem,
+  type SignalRunTrajectory,
 } from "@lmnr-ai/client";
 import { parse as parseYaml } from "yaml";
 
@@ -20,7 +20,6 @@ import { emitData, emitErr } from "../../utils/output";
 
 type SignalRunOpts = GlobalOpts & {
   signals: string;
-  maxCost?: string;
   out?: string;
 };
 
@@ -69,23 +68,26 @@ const parseJson = (text: string, where: string): unknown => {
 };
 
 /**
- * The items to run: a `.jsonl` file with one `{"id", "trajectory"}` object per
+ * The trajectories to run: a `.jsonl` file with one `{"id", "trajectory"}` object per
  * line, an ATIF `.json` file, or a folder of them. An ATIF file's id is its
  * file name.
  */
-export const loadItems = async (path: string): Promise<SignalRunItem[]> => {
+export const loadTrajectories = async (
+  path: string,
+): Promise<SignalRunTrajectory[]> => {
   const info = await stat(path).catch(() => {
     throw invalidSignalRunInput(`${path} does not exist`);
   });
   if (info.isFile() && extname(path) === ".jsonl") {
     const lines = (await readFile(path, "utf8")).split("\n");
-    const items = lines.flatMap((line, index) =>
+    const trajectories = lines.flatMap((line, index) =>
       line.trim()
-        ? [parseJson(line, `${path}:${index + 1}`) as SignalRunItem]
+        ? [parseJson(line, `${path}:${index + 1}`) as SignalRunTrajectory]
         : [],
     );
-    if (items.length === 0) throw invalidSignalRunInput(`${path} has no items`);
-    return items;
+    if (trajectories.length === 0)
+      throw invalidSignalRunInput(`${path} has no trajectories`);
+    return trajectories;
   }
   const files = info.isDirectory()
     ? (await readdir(path))
@@ -108,30 +110,18 @@ export const loadItems = async (path: string): Promise<SignalRunItem[]> => {
   );
 };
 
-const parseMaxCost = (value: string | undefined): number | undefined => {
-  if (value === undefined) return undefined;
-  const usd = Number(value);
-  if (!(usd > 0)) {
-    throw invalidSignalRunInput(
-      `--max-cost must be a positive number of USD, got "${value}"`,
-    );
-  }
-  return usd;
-};
-
 export const handleSignalRun = async (
   client: LaminarClient,
   input: string,
   opts: SignalRunOpts,
 ): Promise<void> => {
   const signals = await loadSignals(opts.signals);
-  const items = await loadItems(input);
-  const maxCostUsd = parseMaxCost(opts.maxCost);
-  const total = items.length * signals.length;
+  const trajectories = await loadTrajectories(input);
+  const total = trajectories.length * signals.length;
   if (opts.out) await checkWritable(opts.out);
   const progress = process.stderr.isTTY && !opts.json;
   say(
-    `Running ${signals.length} signals on ${items.length} items (${total} runs)`,
+    `Running ${signals.length} signals on ${trajectories.length} trajectories (${total} runs)`,
   );
 
   // Ctrl-C, or a failed write, closes the request, and the server stops the runs not yet
@@ -159,8 +149,7 @@ export const handleSignalRun = async (
   try {
     for await (const line of client.signals.run({
       signals,
-      items,
-      maxCostUsd,
+      trajectories,
       signal: abort.signal,
     })) {
       done += 1;

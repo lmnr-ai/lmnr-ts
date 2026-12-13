@@ -375,7 +375,7 @@ FILTER (matched anywhere in the trace) are different things.
   signalCmd
     .command("run")
     .description(
-      "Run signals on agent trajectories and stream back one result per item and signal",
+      "Run signals on agent trajectories and stream back one result per trajectory and signal",
     )
     .argument(
       "<input>",
@@ -384,10 +384,6 @@ FILTER (matched anywhere in the trace) are different things.
     .requiredOption(
       "--signals <file>",
       "YAML or JSON file with the signals to run on every trajectory",
-    )
-    .option(
-      "--max-cost <usd>",
-      "Refuse to start when the estimated cost is above this",
     )
     .option(
       "--out <file>",
@@ -421,7 +417,7 @@ in the order the runs finish. The command waits until every run is done (up to
 
 Examples:
   $ lmnr-cli signal run trajectories.jsonl --signals signals.yaml > results.jsonl
-  $ lmnr-cli signal run ./runs/ --signals signals.yaml --max-cost 5 --out results.jsonl
+  $ lmnr-cli signal run ./runs/ --signals signals.yaml --out results.jsonl
 `,
     );
 
