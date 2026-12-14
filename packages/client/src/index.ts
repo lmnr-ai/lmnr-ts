@@ -227,8 +227,11 @@ export {
 export {
   type CreateSignalOptions,
   type InlineSignal,
+  type InlineSignalField,
+  type InlineSignalMode,
   InvalidSignalRunError,
   type RunSignalsOptions,
+  type SignalRunEvidence,
   type SignalRunLine,
   type SignalRunTrajectory,
   type UpdateSignalOptions,

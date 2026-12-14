@@ -40,11 +40,17 @@ void describe("loadTrajectories", () => {
 void describe("loadSignals", () => {
   void it("accepts a list or {signals: [...]}", async () => {
     const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
-    const signal = { type: "decision", name: "done", prompt: "Done?" };
+    const signal = {
+      name: "done",
+      prompt: "Done?",
+      mode: "decision",
+      fields: [{ name: "done", type: "boolean" }],
+    };
     await writeFile(join(dir, "list.json"), JSON.stringify([signal]));
     await writeFile(
       join(dir, "object.yaml"),
-      "signals:\n  - type: decision\n    name: done\n    prompt: Done?\n",
+      "signals:\n  - name: done\n    prompt: Done?\n    mode: decision\n" +
+        "    fields: [{ name: done, type: boolean }]\n",
     );
     expect(await loadSignals(join(dir, "list.json"))).toEqual([signal]);
     expect(await loadSignals(join(dir, "object.yaml"))).toEqual([signal]);
@@ -56,7 +62,7 @@ void describe("handleSignalRun", () => {
     const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
     await writeFile(
       join(dir, "signals.json"),
-      JSON.stringify([{ type: "llm", name: "x", prompt: "p" }]),
+      JSON.stringify([{ name: "x", prompt: "p", mode: "llm", fields: [] }]),
     );
     await writeFile(join(dir, "a.json"), JSON.stringify(atif));
     let sent = false;

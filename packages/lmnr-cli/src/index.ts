@@ -395,24 +395,31 @@ FILTER (matched anywhere in the trace) are different things.
       `
 Signals file (YAML or JSON), a list or {signals: [...]}:
 
-  - type: decision            # one answer per trajectory
-    name: task_outcome
-    prompt: Did the agent complete the user's task?
-    output:
-      kind: enum              # or: kind: boolean
-      options:
-        - { value: success, description: The task was completed as asked. }
-        - { value: failure, description: The task was not completed. }
-  - type: llm                 # a payload, or null when nothing is found
-    name: main_error
+  - name: outcome
+    prompt: Judge whether the agent completed the user's task.
+    mode: optimized           # decision, llm or optimized
+    fields:
+      - { name: passed, type: boolean, explain: [false] }
+      - { name: task_type, type: enum, options: [refund, lookup, other] }
+      - name: format
+        type: score
+        levels:
+          - { value: 1, description: Ignores the requested format. }
+          - { value: 2, description: Follows it in part. }
+          - { value: 3, description: Follows it fully. }
+  - name: main_error          # string and number fields need mode llm
     prompt: Identify the most significant error the agent hit, if any.
-    output_schema:
-      type: object
-      properties:
-        category: { type: string }
+    mode: llm
+    fields:
+      - { name: category, type: string }
 
-Each output line is {"id", "signal", "result"} or {"id", "signal", "error"},
-in the order the runs finish. The command waits until every run is done (up to
+decision: the Decision model answers boolean, enum and score fields in one
+request. llm: the LLM agent answers any field. optimized: decision, then the
+LLM reruns the signal when an answer is one listed in its field's "explain".
+
+Each output line is {"id", "signal", "route", "result"}, with "explanations"
+and "evidence" when there are any, or {"id", "signal", "error"}, in the order
+the runs finish. The command waits until every run is done (up to
 30 minutes); Ctrl-C stops the runs that have not finished.
 
 Examples:

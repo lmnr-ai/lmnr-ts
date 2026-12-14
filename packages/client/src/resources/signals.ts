@@ -33,16 +33,32 @@ export interface CreateSignalOptions {
   model?: string;
 }
 
+/** Which model answers a signal in a `run` request. */
+export type InlineSignalMode = "decision" | "llm" | "optimized";
+
+/** One field of an inline signal's answer. */
+export type InlineSignalField = {
+  name: string;
+  description?: string;
+  /** Answers the LLM explains when the field gets one of them. */
+  explain?: Array<string | number | boolean>;
+} & (
+  | { type: "string" | "number" | "boolean" }
+  | { type: "enum"; options: string[] }
+  | { type: "score"; levels: Array<{ value: number; description?: string }> }
+);
+
 /**
- * A signal defined inline in a `run` request, in the wire shape: a `decision`
- * (one boolean or enum answer) or an `llm` signal (a payload of its
- * `output_schema`, or null when nothing is found).
+ * A signal defined inline in a `run` request. `decision` answers boolean, enum
+ * and score fields with one Decision model request; `llm` runs the LLM agent;
+ * `optimized` decides, then reruns on the LLM when an answer is one to explain.
  */
-export type InlineSignal = Record<string, unknown> & {
-  type: string;
+export interface InlineSignal {
   name: string;
   prompt: string;
-};
+  mode: InlineSignalMode;
+  fields: InlineSignalField[];
+}
 
 export interface SignalRunTrajectory {
   id: string;
@@ -56,9 +72,25 @@ export interface RunSignalsOptions {
   signal?: AbortSignal;
 }
 
-/** One response line: the answer of one signal on one trajectory. */
+/** A trajectory step that bears on an answer, from the Decision model. */
+export interface SignalRunEvidence {
+  step_id: number;
+  confidence: number;
+}
+
+/**
+ * One response line: the answer of one signal on one trajectory. `result` is
+ * null when an `llm` run found nothing.
+ */
 export type SignalRunLine =
-  | { id: string; signal: string; result: unknown }
+  | {
+    id: string;
+    signal: string;
+    route: "decision" | "llm" | "decision_then_llm";
+    result: Record<string, unknown> | null;
+    explanations?: Record<string, string>;
+    evidence?: Record<string, SignalRunEvidence[]>;
+  }
   | { id: string; signal: string; error: { code: string; message: string } };
 
 /** A 400 from `run`: the server checks the whole request before it runs anything. */
