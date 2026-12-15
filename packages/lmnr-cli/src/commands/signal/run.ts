@@ -1,6 +1,5 @@
-import { createWriteStream, type WriteStream } from "node:fs";
-import { access, constants, readdir, readFile, stat } from "node:fs/promises";
-import { basename, dirname, extname, join } from "node:path";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { basename, extname, join, relative, sep } from "node:path";
 
 import {
   type InlineSignal,
@@ -8,8 +7,10 @@ import {
   type LaminarClient,
   type SignalRunTrajectory,
 } from "@lmnr-ai/client";
+import { errorMessage } from "@lmnr-ai/types";
 import { parse as parseYaml } from "yaml";
 
+import { buildLaminarClient } from "../../auth/client";
 import type { GlobalOpts } from "../../auth/with-client";
 import {
   invalidSignalRunInput,
@@ -20,7 +21,6 @@ import { emitData, emitErr } from "../../utils/output";
 
 type SignalRunOpts = GlobalOpts & {
   signals: string;
-  out?: string;
 };
 
 /** Human-facing lines go to stderr, so stdout stays one result line per run. */
@@ -42,7 +42,7 @@ export const loadSignals = async (path: string): Promise<InlineSignal[]> => {
     parsed = parseYaml(await readFile(path, "utf8"));
   } catch (error) {
     throw invalidSignalRunInput(
-      `Could not read signals from ${path}: ${(error as Error).message}`,
+      `Could not read signals from ${path}: ${errorMessage(error)}`,
     );
   }
   const list =
@@ -62,136 +62,230 @@ const parseJson = (text: string, where: string): unknown => {
     return JSON.parse(text);
   } catch (error) {
     throw invalidSignalRunInput(
-      `${where} is not valid JSON: ${(error as Error).message}`,
+      `${where} is not valid JSON: ${errorMessage(error)}`,
     );
   }
 };
 
+/** One request body stays under this, below the server's default 5 MiB payload limit. */
+export const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
+/** Requests open at once. Each stays open until its own runs finish. */
+const REQUESTS_IN_FLIGHT = 4;
+
+const JSON_EXT = ".json";
+
+/** An ATIF file to run, and its size, which decides which request it goes in. */
+export interface TrajectoryFile {
+  id: string;
+  path: string;
+  bytes: number;
+}
+
 /**
- * The trajectories to run: a `.jsonl` file with one `{"id", "trajectory"}` object per
- * line, an ATIF `.json` file, or a folder of them. An ATIF file's id is its
- * file name.
+ * The trajectories to run: an ATIF `.json` file, or a folder searched for them at
+ * any depth. A file's id is its path from the folder without `.json`
+ * (`runs/run-1.json` is `runs/run-1`), so ids are unique;
+ * a single file's id is its name. Dot-folders and `node_modules` are skipped.
+ * Every file is parsed once here, so bad JSON stops the run before anything is sent.
  */
-export const loadTrajectories = async (
+export const listTrajectories = async (
   path: string,
-): Promise<SignalRunTrajectory[]> => {
+): Promise<TrajectoryFile[]> => {
   const info = await stat(path).catch(() => {
     throw invalidSignalRunInput(`${path} does not exist`);
   });
-  if (info.isFile() && extname(path) === ".jsonl") {
-    const lines = (await readFile(path, "utf8")).split("\n");
-    const trajectories = lines.flatMap((line, index) =>
-      line.trim()
-        ? [parseJson(line, `${path}:${index + 1}`) as SignalRunTrajectory]
-        : [],
-    );
-    if (trajectories.length === 0)
-      throw invalidSignalRunInput(`${path} has no trajectories`);
-    return trajectories;
-  }
   const files = info.isDirectory()
-    ? (await readdir(path))
-        .filter((name) => extname(name) === ".json")
-        .sort()
-        .map((name) => join(path, name))
-    : extname(path) === ".json"
+    ? (await findJsonFiles(path)).sort()
+    : extname(path) === JSON_EXT
       ? [path]
       : [];
   if (files.length === 0) {
     throw invalidSignalRunInput(
-      `${path}: expected a .jsonl file, an ATIF .json file, or a folder of ATIF .json files`,
+      `${path}: expected an ATIF .json file, or a folder with ATIF .json files`,
     );
   }
-  return Promise.all(
-    files.map(async (file) => ({
-      id: basename(file, ".json"),
-      trajectory: parseJson(await readFile(file, "utf8"), file),
-    })),
-  );
+  const listed: TrajectoryFile[] = [];
+  for (const file of files) {
+    const text = await readFile(file, "utf8");
+    parseJson(text, file);
+    listed.push({
+      id: info.isDirectory()
+        ? relative(path, file).slice(0, -JSON_EXT.length).split(sep).join("/")
+        : basename(file, JSON_EXT),
+      path: file,
+      bytes: Buffer.byteLength(text),
+    });
+  }
+  return listed;
 };
 
+const findJsonFiles = async (dir: string): Promise<string[]> => {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const nested = await Promise.all(
+    entries.map(async (entry) => {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        const skip =
+          entry.name.startsWith(".") || entry.name === "node_modules";
+        return skip ? [] : findJsonFiles(full);
+      }
+      return entry.isFile() && extname(entry.name) === JSON_EXT ? [full] : [];
+    }),
+  );
+  return nested.flat();
+};
+
+/**
+ * Splits the files into requests of at most `budget` bytes, in order. A file larger
+ * than the budget goes alone, and the server decides whether it fits its limit.
+ */
+export const packRequests = (
+  files: TrajectoryFile[],
+  budget: number,
+): TrajectoryFile[][] => {
+  const requests: TrajectoryFile[][] = [];
+  let current: TrajectoryFile[] = [];
+  let size = 0;
+  for (const file of files) {
+    if (current.length > 0 && size + file.bytes > budget) {
+      requests.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(file);
+    size += file.bytes;
+  }
+  if (current.length > 0) requests.push(current);
+  return requests;
+};
+
+/**
+ * The access token lasts 15 minutes and a run can take hours, so each request gets a
+ * client built just before it is sent, which re-mints the token when it is near expiry.
+ * Builds take turns, so the lanes don't all re-mint at once.
+ */
+const clientPerRequest = (
+  opts: SignalRunOpts,
+): (() => Promise<LaminarClient>) => {
+  let previous: Promise<unknown> = Promise.resolve();
+  return () => {
+    const next = previous.then(() =>
+      buildLaminarClient({
+        projectId: opts.projectId,
+        baseUrl: opts.baseUrl,
+        port: opts.port,
+      }),
+    );
+    previous = next.catch(() => undefined);
+    return next;
+  };
+};
+
+const readTrajectories = (
+  files: TrajectoryFile[],
+): Promise<SignalRunTrajectory[]> =>
+  Promise.all(
+    files.map(async (file) => ({
+      id: file.id,
+      trajectory: JSON.parse(await readFile(file.path, "utf8")) as unknown,
+    })),
+  );
+
 export const handleSignalRun = async (
-  client: LaminarClient,
+  _client: LaminarClient,
   input: string,
   opts: SignalRunOpts,
 ): Promise<void> => {
   const signals = await loadSignals(opts.signals);
-  const trajectories = await loadTrajectories(input);
-  const total = trajectories.length * signals.length;
-  if (opts.out) await checkWritable(opts.out);
+  const files = await listTrajectories(input);
+  const budget = MAX_REQUEST_BYTES - Buffer.byteLength(JSON.stringify(signals));
+  const requests = packRequests(files, budget);
+  const total = files.length * signals.length;
   const progress = process.stderr.isTTY && !opts.json;
   say(
-    `Running ${signals.length} signals on ${trajectories.length} trajectories (${total} runs)`,
+    `Running ${signals.length} signals on ${files.length} trajectories ` +
+      `(${total} runs) in ${requests.length} request${requests.length === 1 ? "" : "s"}`,
   );
 
-  // Ctrl-C, or a failed write, closes the request, and the server stops the runs not yet
-  // finished.
+  // Ctrl-C and a refused request both close every open request; the server stops
+  // the runs not yet finished.
   const abort = new AbortController();
-  // Opened at the first line, so a request the server refuses leaves an existing file alone.
-  let out: WriteStream | undefined;
-  let writeError: Error | undefined;
-  const write = (text: string) => {
-    if (!opts.out) return emitData(text);
-    if (!out) {
-      out = createWriteStream(opts.out);
-      out.on("error", (error) => {
-        writeError ??= error;
-        abort.abort();
-      });
-    }
-    out.write(text);
-  };
   const onInterrupt = () => abort.abort();
   process.once("SIGINT", onInterrupt);
+  const freshClient = clientPerRequest(opts);
   const startedAt = Date.now();
   let done = 0;
   let failed = 0;
-  try {
-    for await (const line of client.signals.run({
-      signals,
-      trajectories,
-      signal: abort.signal,
-    })) {
-      done += 1;
-      if ("error" in line) failed += 1;
-      write(`${JSON.stringify(line)}\n`);
-      if (progress) {
-        emitErr(
-          `\r\x1b[2K${done}/${total} done, ${failed} failed   ${formatDuration(Date.now() - startedAt)}`,
-        );
+  let refused: InvalidSignalRunError | undefined;
+  let lostRequests = 0;
+
+  const send = async (
+    batch: TrajectoryFile[],
+    index: number,
+  ): Promise<void> => {
+    try {
+      const trajectories = await readTrajectories(batch);
+      const client = await freshClient();
+      for await (const line of client.signals.run({
+        signals,
+        trajectories,
+        signal: abort.signal,
+      })) {
+        done += 1;
+        if ("error" in line) failed += 1;
+        emitData(`${JSON.stringify(line)}\n`);
+        if (progress) {
+          emitErr(
+            `\r\x1b[2K${done}/${total} done, ${failed} failed   ${formatDuration(Date.now() - startedAt)}`,
+          );
+        }
       }
-    }
-  } catch (error) {
-    if (error instanceof InvalidSignalRunError) {
-      throw invalidSignalRunInput(
-        [error.message, ...error.details.map((d) => `  ${d}`)].join("\n"),
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      if (error instanceof InvalidSignalRunError) {
+        refused ??= error;
+        abort.abort();
+        return;
+      }
+      lostRequests += 1;
+      say(
+        `\nRequest ${index + 1} of ${requests.length} (${batch.length} trajectories) failed: ${errorMessage(error)}`,
       );
     }
-    if (!abort.signal.aborted) throw error;
+  };
+
+  let next = 0;
+  const lane = async (): Promise<void> => {
+    while (next < requests.length && !abort.signal.aborted) {
+      const index = next++;
+      await send(requests[index], index);
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: REQUESTS_IN_FLIGHT }, lane));
   } finally {
     process.removeListener("SIGINT", onInterrupt);
     if (progress) emitErr("\n");
-    await flush(out);
-    writeError ??= out?.errored ?? undefined;
+    await flushStdout();
   }
-  const summary =
-    `${done} of ${total} runs in ${formatDuration(Date.now() - startedAt)}: ` +
-    `${done - failed} answered, ${failed} failed` +
-    (opts.out ? ` → ${opts.out}` : "");
-  say(summary);
-  if (writeError) {
+  if (refused) {
     throw invalidSignalRunInput(
-      `Could not write ${opts.out}: ${writeError.message}; the runs not yet finished were cancelled`,
+      [refused.message, ...refused.details.map((d) => `  ${d}`)].join("\n"),
     );
   }
+  say(
+    `${done} of ${total} runs in ${formatDuration(Date.now() - startedAt)}: ` +
+      `${done - failed} answered, ${failed} failed`,
+  );
   if (abort.signal.aborted) {
     throw signalRunInterrupted(
       "Stopped; the runs not yet finished were cancelled",
     );
   }
   if (done < total) {
+    const lost = lostRequests > 0 ? `; ${lostRequests} requests failed` : "";
     throw signalRunsFailed(
-      `The response ended after ${done} of ${total} runs; the rest have no result`,
+      `Only ${done} of ${total} runs answered${lost}; the rest have no result`,
     );
   }
   if (failed > 0) {
@@ -205,31 +299,7 @@ export const handleSignalRun = async (
  * Waits until every result line is written: the error path ends in
  * `process.exit`, which does not wait for a piped stdout to drain.
  */
-const flush = (out: WriteStream | undefined): Promise<void> =>
+const flushStdout = (): Promise<void> =>
   new Promise((resolve) => {
-    if (!out) {
-      process.stdout.write("", () => resolve());
-      return;
-    }
-    // "close" comes after "error", so once it fires a failed write has been seen. `destroyed`
-    // is set before the error event, so it can't stand in for it.
-    if (out.closed) {
-      resolve();
-      return;
-    }
-    out.once("close", () => resolve());
-    if (!out.writableEnded) out.end();
+    process.stdout.write("", () => resolve());
   });
-
-/** Fails before the run starts, so a bad --out path costs no signal runs. */
-const checkWritable = async (path: string): Promise<void> => {
-  const existing = await stat(path).catch(() => undefined);
-  try {
-    if (existing?.isDirectory()) throw new Error("it is a folder");
-    await access(existing ? path : dirname(path), constants.W_OK);
-  } catch (error) {
-    throw invalidSignalRunInput(
-      `Cannot write --out ${path}: ${(error as Error).message}`,
-    );
-  }
-};

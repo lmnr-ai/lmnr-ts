@@ -36,16 +36,23 @@ export interface CreateSignalOptions {
 /** Which model answers a signal in a `run` request. */
 export type InlineSignalMode = "decision" | "llm" | "optimized";
 
-/** One field of an inline signal's answer. */
+/**
+ * One field of an inline signal's answer. An option with `explain: true` asks
+ * for an explanation whenever the field's answer is that option.
+ */
 export type InlineSignalField = {
   name: string;
   description?: string;
-  /** Answers the LLM explains when the field gets one of them. */
-  explain?: Array<string | number | boolean>;
 } & (
-  | { type: "string" | "number" | "boolean" }
-  | { type: "enum"; options: string[] }
-  | { type: "score"; levels: Array<{ value: number; description?: string }> }
+  | { type: "string" | "number" }
+  /** Options only mark `true` or `false` to explain. */
+  | { type: "boolean"; options?: Array<{ value: boolean; explain?: boolean }> }
+  | {
+    type: "enum";
+    options: Array<{ value: string; description?: string; explain?: boolean }>;
+  }
+  /** Options are worth 1, 2, … in order; 2 to 5 of them. */
+  | { type: "score"; options: Array<{ description: string; explain?: boolean }> }
 );
 
 /**

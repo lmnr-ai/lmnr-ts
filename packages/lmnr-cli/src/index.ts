@@ -379,15 +379,11 @@ FILTER (matched anywhere in the trace) are different things.
     )
     .argument(
       "<input>",
-      'A .jsonl file ({"id", "trajectory"} per line), an ATIF .json file, or a folder of them',
+      "An ATIF .json file, or a folder searched for them (ids are paths, e.g. runs/run-1)",
     )
     .requiredOption(
       "--signals <file>",
       "YAML or JSON file with the signals to run on every trajectory",
-    )
-    .option(
-      "--out <file>",
-      "Write the result lines to this file instead of stdout",
     )
     .action(withProjectClient(handleSignalRun))
     .addHelpText(
@@ -399,14 +395,21 @@ Signals file (YAML or JSON), a list or {signals: [...]}:
     prompt: Judge whether the agent completed the user's task.
     mode: optimized           # decision, llm or optimized
     fields:
-      - { name: passed, type: boolean, explain: [false] }
-      - { name: task_type, type: enum, options: [refund, lookup, other] }
-      - name: format
+      - name: passed
+        type: boolean
+        options: [{ value: false, explain: true }]
+      - name: task_type
+        type: enum
+        options:
+          - { value: refund, description: The user wants money back. }
+          - { value: lookup, explain: true }
+          - { value: other }
+      - name: format            # options score 1, 2, 3 in order
         type: score
-        levels:
-          - { value: 1, description: Ignores the requested format. }
-          - { value: 2, description: Follows it in part. }
-          - { value: 3, description: Follows it fully. }
+        options:
+          - { description: Ignores the requested format. }
+          - { description: Follows it in part. }
+          - { description: Follows it fully. }
   - name: main_error          # string and number fields need mode llm
     prompt: Identify the most significant error the agent hit, if any.
     mode: llm
@@ -415,16 +418,27 @@ Signals file (YAML or JSON), a list or {signals: [...]}:
 
 decision: the Decision model answers boolean, enum and score fields in one
 request. llm: the LLM agent answers any field. optimized: decision, then the
-LLM reruns the signal when an answer is one listed in its field's "explain".
+LLM reruns the signal when the answer is an option marked "explain: true".
 
 Each output line is {"id", "signal", "route", "result"}, with "explanations"
 and "evidence" when there are any, or {"id", "signal", "error"}, in the order
 the runs finish. The command waits until every run is done (up to
 30 minutes); Ctrl-C stops the runs that have not finished.
 
+Nothing is stored: the trajectories and the results exist only in this
+command's output, and no traces or signal events appear in Laminar. To keep
+them in your project:
+  1. Send the traces to Laminar as usual, with the Laminar SDK in your agent.
+  2. Create the signal:
+       $ lmnr-cli signal create "Task completed" \\
+           --prompt "Judge whether the agent completed the user's task." \\
+           --schema '{"properties":{"passed":{"type":"boolean"}}}'
+  3. Run it over those traces (find their ids with \`lmnr-cli sql query\`):
+       $ lmnr-cli signal backfill "Task completed" <trace-id> <trace-id> ...
+
 Examples:
-  $ lmnr-cli signal run trajectories.jsonl --signals signals.yaml > results.jsonl
-  $ lmnr-cli signal run ./runs/ --signals signals.yaml --out results.jsonl
+  $ lmnr-cli signal run ./trajectories/ --signals signals.yaml > results.jsonl
+  $ lmnr-cli signal run trajectory.json --signals signals.yaml > results.jsonl
 `,
     );
 

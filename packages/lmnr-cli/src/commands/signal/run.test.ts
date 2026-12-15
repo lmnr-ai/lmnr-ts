@@ -1,29 +1,44 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { handleSignalRun, loadSignals, loadTrajectories } from "./run";
+import {
+  listTrajectories,
+  loadSignals,
+  packRequests,
+  type TrajectoryFile,
+} from "./run";
 
 const atif = { steps: [{ step_id: 1, source: "user", message: "hi" }] };
 
-void describe("loadTrajectories", () => {
-  void it("reads a .jsonl file and skips blank lines", async () => {
+void describe("listTrajectories", () => {
+  void it("finds ATIF files at any depth, named by their path", async () => {
     const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
-    const file = join(dir, "trajectories.jsonl");
-    await writeFile(
-      file,
-      `${JSON.stringify({ id: "a", trajectory: atif })}\n\n${JSON.stringify({ id: "b", trajectory: atif })}\n`,
-    );
-    expect((await loadTrajectories(file)).map((t) => t.id)).toEqual(["a", "b"]);
+    for (const trial of ["trial-2", "trial-1"]) {
+      await mkdir(join(dir, trial, "agent"), { recursive: true });
+      await writeFile(
+        join(dir, trial, "agent", "trajectory.json"),
+        JSON.stringify(atif),
+      );
+    }
+    await mkdir(join(dir, ".cache"));
+    await writeFile(join(dir, ".cache", "skip.json"), "{}");
+    const trajectories = await listTrajectories(dir);
+    expect(trajectories.map((t) => t.id)).toEqual([
+      "trial-1/agent/trajectory",
+      "trial-2/agent/trajectory",
+    ]);
   });
 
-  void it("refuses a .jsonl file with no trajectories", async () => {
+  void it("refuses a .jsonl file", async () => {
     const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
-    const file = join(dir, "empty.jsonl");
-    await writeFile(file, "\n\n");
-    await expect(loadTrajectories(file)).rejects.toThrow("has no trajectories");
+    const file = join(dir, "trajectories.jsonl");
+    await writeFile(file, `${JSON.stringify({ id: "a", trajectory: atif })}\n`);
+    await expect(listTrajectories(file)).rejects.toThrow(
+      "expected an ATIF .json file",
+    );
   });
 
   void it("names each ATIF file in a folder by its file name", async () => {
@@ -31,9 +46,49 @@ void describe("loadTrajectories", () => {
     await writeFile(join(dir, "run-2.json"), JSON.stringify(atif));
     await writeFile(join(dir, "run-1.json"), JSON.stringify(atif));
     await writeFile(join(dir, "notes.txt"), "not a trajectory");
-    const trajectories = await loadTrajectories(dir);
+    const trajectories = await listTrajectories(dir);
     expect(trajectories.map((t) => t.id)).toEqual(["run-1", "run-2"]);
-    expect(trajectories[0].trajectory).toEqual(atif);
+    expect(trajectories[0].bytes).toBe(JSON.stringify(atif).length);
+  });
+
+  void it("refuses a file that is not JSON before sending anything", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
+    await writeFile(join(dir, "run-1.json"), JSON.stringify(atif));
+    await writeFile(join(dir, "run-2.json"), "{ not json");
+    await expect(listTrajectories(dir)).rejects.toThrow(
+      "run-2.json is not valid JSON",
+    );
+  });
+});
+
+void describe("packRequests", () => {
+  const file = (id: string, bytes: number): TrajectoryFile => ({
+    id,
+    path: `${id}.json`,
+    bytes,
+  });
+
+  void it("fills each request up to the budget, in order", () => {
+    const requests = packRequests(
+      [file("a", 4), file("b", 4), file("c", 4), file("d", 1)],
+      10,
+    );
+    expect(requests.map((r) => r.map((f) => f.id))).toEqual([
+      ["a", "b"],
+      ["c", "d"],
+    ]);
+  });
+
+  void it("sends a file larger than the budget on its own", () => {
+    const requests = packRequests(
+      [file("a", 2), file("big", 50), file("c", 2)],
+      10,
+    );
+    expect(requests.map((r) => r.map((f) => f.id))).toEqual([
+      ["a"],
+      ["big"],
+      ["c"],
+    ]);
   });
 });
 
@@ -54,34 +109,5 @@ void describe("loadSignals", () => {
     );
     expect(await loadSignals(join(dir, "list.json"))).toEqual([signal]);
     expect(await loadSignals(join(dir, "object.yaml"))).toEqual([signal]);
-  });
-});
-
-void describe("handleSignalRun", () => {
-  void it("refuses an --out path it cannot write before sending anything", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
-    await writeFile(
-      join(dir, "signals.json"),
-      JSON.stringify([{ name: "x", prompt: "p", mode: "llm", fields: [] }]),
-    );
-    await writeFile(join(dir, "a.json"), JSON.stringify(atif));
-    let sent = false;
-    const client = {
-      signals: {
-        run: () => {
-          sent = true;
-          return (async function* () {
-            // Not reached: the --out check fails first.
-          })();
-        },
-      },
-    } as unknown as Parameters<typeof handleSignalRun>[0];
-    await expect(
-      handleSignalRun(client, join(dir, "a.json"), {
-        signals: join(dir, "signals.json"),
-        out: join(dir, "missing", "results.jsonl"),
-      } as Parameters<typeof handleSignalRun>[2]),
-    ).rejects.toThrow("Cannot write --out");
-    expect(sent).toBe(false);
   });
 });
