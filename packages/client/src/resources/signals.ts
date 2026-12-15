@@ -48,11 +48,18 @@ export type InlineSignalField = {
   /** Options only mark `true` or `false` to explain. */
   | { type: "boolean"; options?: Array<{ value: boolean; explain?: boolean }> }
   | {
-    type: "enum";
-    options: Array<{ value: string; description?: string; explain?: boolean }>;
-  }
+      type: "enum";
+      options: Array<{
+        value: string;
+        description?: string;
+        explain?: boolean;
+      }>;
+    }
   /** Options are worth 1, 2, … in order; 2 to 5 of them. */
-  | { type: "score"; options: Array<{ description: string; explain?: boolean }> }
+  | {
+      type: "score";
+      options: Array<{ description: string; explain?: boolean }>;
+    }
 );
 
 /**
@@ -91,13 +98,13 @@ export interface SignalRunEvidence {
  */
 export type SignalRunLine =
   | {
-    id: string;
-    signal: string;
-    route: "decision" | "llm" | "decision_then_llm";
-    result: Record<string, unknown> | null;
-    explanations?: Record<string, string>;
-    evidence?: Record<string, SignalRunEvidence[]>;
-  }
+      id: string;
+      signal: string;
+      route: "decision" | "llm" | "decision_then_llm";
+      result: Record<string, unknown> | null;
+      explanations?: Record<string, string>;
+      evidence?: Record<string, SignalRunEvidence[]>;
+    }
   | { id: string; signal: string; error: { code: string; message: string } };
 
 /** A 400 from `run`: the server checks the whole request before it runs anything. */
