@@ -140,27 +140,31 @@ export const listTrajectories = async (
   return { trajectories: listed, skipped };
 };
 
-/** `seen` holds the real path of each folder searched, so a symlink loop ends. */
+/** `ancestors` holds the real paths of the folders above, so only a symlink loop stops the walk. */
 const findJsonFiles = async (
   dir: string,
-  seen = new Set<string>(),
+  ancestors: ReadonlySet<string> = new Set(),
 ): Promise<string[]> => {
   const real = await realpath(dir);
-  if (seen.has(real)) return [];
-  seen.add(real);
+  if (ancestors.has(real)) return [];
+  const above = new Set(ancestors).add(real);
   const entries = await readdir(dir, { withFileTypes: true });
   const nested = await Promise.all(
     entries.map(async (entry) => {
       const full = join(dir, entry.name);
       const target = entry.isSymbolicLink()
-        ? await stat(full).catch(() => undefined)
+        ? await stat(full).catch((error) => {
+            throw invalidSignalRunInput(
+              `${full} is a link that can't be followed: ${errorMessage(error)}`,
+            );
+          })
         : entry;
-      if (target?.isDirectory()) {
+      if (target.isDirectory()) {
         const skip =
           entry.name.startsWith(".") || entry.name === "node_modules";
-        return skip ? [] : findJsonFiles(full, seen);
+        return skip ? [] : findJsonFiles(full, above);
       }
-      return target?.isFile() && extname(entry.name) === JSON_EXT ? [full] : [];
+      return target.isFile() && extname(entry.name) === JSON_EXT ? [full] : [];
     }),
   );
   return nested.flat();

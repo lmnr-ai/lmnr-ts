@@ -71,7 +71,7 @@ void describe("listTrajectories", () => {
     );
   });
 
-  void it("follows symlinked files and folders, once each", async () => {
+  void it("follows symlinked files and folders, stops at a loop, refuses a broken link", async () => {
     const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
     const elsewhere = await mkdtemp(join(tmpdir(), "signal-run-src-"));
     await writeFile(join(elsewhere, "linked.json"), JSON.stringify(atif));
@@ -79,11 +79,16 @@ void describe("listTrajectories", () => {
     await symlink(join(elsewhere, "linked.json"), join(dir, "file.json"));
     await symlink(elsewhere, join(dir, "runs", "folder"));
     await symlink(dir, join(dir, "runs", "loop"));
+    await symlink(elsewhere, join(dir, "runs", "again"));
     const { trajectories } = await listTrajectories(dir);
     expect(trajectories.map((t) => t.id)).toEqual([
       "file",
+      "runs/again/linked",
       "runs/folder/linked",
     ]);
+
+    await symlink(join(elsewhere, "gone.json"), join(dir, "broken.json"));
+    await expect(listTrajectories(dir)).rejects.toThrow("can't be followed");
   });
 
   void it("refuses a file that is not JSON before sending anything", async () => {
