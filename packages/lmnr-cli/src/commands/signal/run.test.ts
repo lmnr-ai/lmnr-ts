@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -25,7 +25,7 @@ void describe("listTrajectories", () => {
     }
     await mkdir(join(dir, ".cache"));
     await writeFile(join(dir, ".cache", "skip.json"), "{}");
-    const trajectories = await listTrajectories(dir);
+    const { trajectories } = await listTrajectories(dir);
     expect(trajectories.map((t) => t.id)).toEqual([
       "trial-1/agent/trajectory",
       "trial-2/agent/trajectory",
@@ -46,9 +46,44 @@ void describe("listTrajectories", () => {
     await writeFile(join(dir, "run-2.json"), JSON.stringify(atif));
     await writeFile(join(dir, "run-1.json"), JSON.stringify(atif));
     await writeFile(join(dir, "notes.txt"), "not a trajectory");
-    const trajectories = await listTrajectories(dir);
+    const { trajectories } = await listTrajectories(dir);
     expect(trajectories.map((t) => t.id)).toEqual(["run-1", "run-2"]);
     expect(trajectories[0].bytes).toBe(JSON.stringify(atif).length);
+  });
+
+  void it("skips a run folder's JSON that is not a trajectory", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
+    await mkdir(join(dir, "trial-1", "agent"), { recursive: true });
+    await writeFile(join(dir, "config.json"), JSON.stringify({ n: 1 }));
+    await writeFile(join(dir, "trial-1", "result.json"), "[]");
+    await writeFile(
+      join(dir, "trial-1", "agent", "trajectory.json"),
+      JSON.stringify(atif),
+    );
+    const { trajectories, skipped } = await listTrajectories(dir);
+    expect(trajectories.map((t) => t.id)).toEqual(["trial-1/agent/trajectory"]);
+    expect(skipped.map((f) => relative(dir, f)).sort()).toEqual([
+      "config.json",
+      join("trial-1", "result.json"),
+    ]);
+    await expect(listTrajectories(join(dir, "config.json"))).rejects.toThrow(
+      'has no "steps" list',
+    );
+  });
+
+  void it("follows symlinked files and folders, once each", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
+    const elsewhere = await mkdtemp(join(tmpdir(), "signal-run-src-"));
+    await writeFile(join(elsewhere, "linked.json"), JSON.stringify(atif));
+    await mkdir(join(dir, "runs"));
+    await symlink(join(elsewhere, "linked.json"), join(dir, "file.json"));
+    await symlink(elsewhere, join(dir, "runs", "folder"));
+    await symlink(dir, join(dir, "runs", "loop"));
+    const { trajectories } = await listTrajectories(dir);
+    expect(trajectories.map((t) => t.id)).toEqual([
+      "file",
+      "runs/folder/linked",
+    ]);
   });
 
   void it("refuses a file that is not JSON before sending anything", async () => {

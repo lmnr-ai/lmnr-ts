@@ -1,4 +1,4 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, join, relative, sep } from "node:path";
 
 import {
@@ -68,7 +68,7 @@ const parseJson = (text: string, where: string): unknown => {
 };
 
 /** One request body stays under this, below the server's default 5 MiB payload limit. */
-export const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
+const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 /** Requests open at once. Each stays open until its own runs finish. */
 const REQUESTS_IN_FLIGHT = 4;
 
@@ -81,16 +81,23 @@ export interface TrajectoryFile {
   bytes: number;
 }
 
+/** ATIF requires `steps`; a run folder's other JSON (`config.json`, `result.json`) has none. */
+const isTrajectory = (value: unknown): boolean =>
+  typeof value === "object" &&
+  value !== null &&
+  Array.isArray((value as { steps?: unknown }).steps);
+
 /**
  * The trajectories to run: an ATIF `.json` file, or a folder searched for them at
- * any depth. A file's id is its path from the folder without `.json`
- * (`runs/run-1.json` is `runs/run-1`), so ids are unique;
- * a single file's id is its name. Dot-folders and `node_modules` are skipped.
+ * any depth, following symlinks. A file's id is its path from the folder without
+ * `.json` (`runs/run-1.json` is `runs/run-1`), so ids are unique;
+ * a single file's id is its name. Dot-folders and `node_modules` are skipped, and so
+ * is a folder's JSON that is not a trajectory, which `skipped` lists.
  * Every file is parsed once here, so bad JSON stops the run before anything is sent.
  */
 export const listTrajectories = async (
   path: string,
-): Promise<TrajectoryFile[]> => {
+): Promise<{ trajectories: TrajectoryFile[]; skipped: string[] }> => {
   const info = await stat(path).catch(() => {
     throw invalidSignalRunInput(`${path} does not exist`);
   });
@@ -105,9 +112,18 @@ export const listTrajectories = async (
     );
   }
   const listed: TrajectoryFile[] = [];
+  const skipped: string[] = [];
   for (const file of files) {
     const text = await readFile(file, "utf8");
-    parseJson(text, file);
+    if (!isTrajectory(parseJson(text, file))) {
+      if (!info.isDirectory()) {
+        throw invalidSignalRunInput(
+          `${file} is not an ATIF trajectory: it has no "steps" list`,
+        );
+      }
+      skipped.push(file);
+      continue;
+    }
     listed.push({
       id: info.isDirectory()
         ? relative(path, file).slice(0, -JSON_EXT.length).split(sep).join("/")
@@ -116,20 +132,35 @@ export const listTrajectories = async (
       bytes: Buffer.byteLength(text),
     });
   }
-  return listed;
+  if (listed.length === 0) {
+    throw invalidSignalRunInput(
+      `${path}: none of its .json files is an ATIF trajectory (with a "steps" list)`,
+    );
+  }
+  return { trajectories: listed, skipped };
 };
 
-const findJsonFiles = async (dir: string): Promise<string[]> => {
+/** `seen` holds the real path of each folder searched, so a symlink loop ends. */
+const findJsonFiles = async (
+  dir: string,
+  seen = new Set<string>(),
+): Promise<string[]> => {
+  const real = await realpath(dir);
+  if (seen.has(real)) return [];
+  seen.add(real);
   const entries = await readdir(dir, { withFileTypes: true });
   const nested = await Promise.all(
     entries.map(async (entry) => {
       const full = join(dir, entry.name);
-      if (entry.isDirectory()) {
+      const target = entry.isSymbolicLink()
+        ? await stat(full).catch(() => undefined)
+        : entry;
+      if (target?.isDirectory()) {
         const skip =
           entry.name.startsWith(".") || entry.name === "node_modules";
-        return skip ? [] : findJsonFiles(full);
+        return skip ? [] : findJsonFiles(full, seen);
       }
-      return entry.isFile() && extname(entry.name) === JSON_EXT ? [full] : [];
+      return target?.isFile() && extname(entry.name) === JSON_EXT ? [full] : [];
     }),
   );
   return nested.flat();
@@ -197,7 +228,15 @@ export const handleSignalRun = async (
   opts: SignalRunOpts,
 ): Promise<void> => {
   const signals = await loadSignals(opts.signals);
-  const files = await listTrajectories(input);
+  const { trajectories: files, skipped } = await listTrajectories(input);
+  if (skipped.length > 0) {
+    const shown = skipped.slice(0, 3).join(", ");
+    const more = skipped.length > 3 ? ` and ${skipped.length - 3} more` : "";
+    say(
+      `Skipped ${skipped.length} .json file${skipped.length === 1 ? "" : "s"} ` +
+        `without a "steps" list: ${shown}${more}`,
+    );
+  }
   const budget = MAX_REQUEST_BYTES - Buffer.byteLength(JSON.stringify(signals));
   const requests = packRequests(files, budget);
   const total = files.length * signals.length;
