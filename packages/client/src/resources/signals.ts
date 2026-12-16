@@ -55,7 +55,7 @@ export type InlineSignalField = {
         explain?: boolean;
       }>;
     }
-  /** Options are worth 1, 2, … in order; 2 to 5 of them. */
+  /** Options are worth 0, 1, … in order; 2 to 6 of them. */
   | {
       type: "score";
       options: Array<{ description: string; explain?: boolean }>;

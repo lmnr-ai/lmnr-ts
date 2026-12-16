@@ -404,7 +404,7 @@ Signals file (YAML or JSON), a list or {signals: [...]}:
           - { value: refund, description: The user wants money back. }
           - { value: lookup, explain: true }
           - { value: other }
-      - name: format            # options score 1, 2, 3 in order
+      - name: format            # options score 0, 1, 2 in order
         type: score
         options:
           - { description: Ignores the requested format. }
