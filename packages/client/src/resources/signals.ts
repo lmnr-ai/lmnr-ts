@@ -100,7 +100,7 @@ export type SignalRunLine =
   | {
       id: string;
       signal: string;
-      route: "decision" | "llm" | "decision_then_llm";
+      route: "decision" | "llm" | "hybrid";
       result: Record<string, unknown> | null;
       explanations?: Record<string, string>;
       evidence?: Record<string, SignalRunEvidence[]>;
