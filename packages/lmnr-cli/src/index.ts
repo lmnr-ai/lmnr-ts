@@ -394,17 +394,17 @@ Signals file (YAML or JSON), a list or {signals: [...]}:
   - name: outcome
     prompt: Judge whether the agent completed the user's task.
     mode: optimized           # decision, llm or optimized
-    fields:
-      - name: passed
+    properties:               # field name → field
+      passed:
         type: boolean
         options: [{ value: false, explain: true }]
-      - name: task_type
+      task_type:
         type: enum
         options:
           - { value: refund, description: The user wants money back. }
           - { value: lookup, explain: true }
           - { value: other }
-      - name: format            # options score 0, 1, 2 in order
+      format:                 # options score 0, 1, 2 in order
         type: score
         options:
           - { description: Ignores the requested format. }
@@ -413,8 +413,8 @@ Signals file (YAML or JSON), a list or {signals: [...]}:
   - name: main_error          # string and number fields need mode llm
     prompt: Identify the most significant error the agent hit, if any.
     mode: llm
-    fields:
-      - { name: category, type: string }
+    properties:
+      category: { type: string }
 
 decision: the Decision model answers boolean, enum and score fields in one
 request. llm: the LLM agent answers any field. optimized: decision, then the

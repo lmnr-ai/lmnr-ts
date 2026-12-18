@@ -37,11 +37,11 @@ export interface CreateSignalOptions {
 export type InlineSignalMode = "decision" | "llm" | "optimized";
 
 /**
- * One field of an inline signal's answer. An option with `explain: true` asks
- * for an explanation whenever the field's answer is that option.
+ * One field of an inline signal's answer, keyed by its name in `properties`. An
+ * option with `explain: true` asks for an explanation whenever the field's
+ * answer is that option.
  */
-export type InlineSignalField = {
-  name: string;
+export type InlineSignalProperty = {
   description?: string;
 } & (
   | { type: "string" | "number" }
@@ -71,7 +71,8 @@ export interface InlineSignal {
   name: string;
   prompt: string;
   mode: InlineSignalMode;
-  fields: InlineSignalField[];
+  /** Field name → field, like a stored signal's `structuredOutput.properties`. */
+  properties: Record<string, InlineSignalProperty>;
 }
 
 export interface SignalRunTrajectory {
