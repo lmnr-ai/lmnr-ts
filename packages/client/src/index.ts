@@ -227,8 +227,8 @@ export {
 export {
   type CreateSignalOptions,
   type InlineSignal,
+  type InlineSignalField,
   type InlineSignalMode,
-  type InlineSignalProperty,
   InvalidSignalRunError,
   type RunSignalsOptions,
   type SignalRunEvidence,

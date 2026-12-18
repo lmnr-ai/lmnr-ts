@@ -139,13 +139,13 @@ void describe("loadSignals", () => {
       name: "done",
       prompt: "Done?",
       mode: "decision",
-      properties: { done: { type: "boolean" } },
+      fields: { done: { type: "boolean" } },
     };
     await writeFile(join(dir, "list.json"), JSON.stringify([signal]));
     await writeFile(
       join(dir, "object.yaml"),
       "signals:\n  - name: done\n    prompt: Done?\n    mode: decision\n" +
-        "    properties: { done: { type: boolean } }\n",
+        "    fields: { done: { type: boolean } }\n",
     );
     expect(await loadSignals(join(dir, "list.json"))).toEqual([signal]);
     expect(await loadSignals(join(dir, "object.yaml"))).toEqual([signal]);
