@@ -432,7 +432,7 @@ them in your project:
   2. Create the signal:
        $ lmnr-cli signal create "Task completed" \\
            --prompt "Judge whether the agent completed the user's task." \\
-           --schema '{"properties":{"passed":{"type":"boolean"}}}'
+           --schema '{"fields":{"passed":{"type":"boolean"}}}'
   3. Run it over those traces (find their ids with \`lmnr-cli sql query\`):
        $ lmnr-cli signal backfill "Task completed" <trace-id> <trace-id> ...
 
@@ -482,9 +482,10 @@ Examples:
     )
     .requiredOption(
       "--schema <json>",
-      "Payload schema as JSON: " +
-        '\'{"properties":{"<field>":{"type":"string|number|boolean",' +
-        '"description":"...","enum":["..."]}}}\'',
+      "Payload fields as JSON: " +
+        '\'{"fields":{"<name>":{"type":"string|number|boolean|enum|score",' +
+        '"description":"...","options":[...]}}}\'. The same fields as a ' +
+        '"signal run" signals file; see Fields below.',
     )
     .option(
       "--trigger <kind>",
@@ -540,23 +541,39 @@ LLM profile (self-hosted only):
   self-hosted deployments and REJECTED on Laminar Cloud. Discover profile ids
   with \`lmnr-cli llm-profile list\`.
 
+Fields:
+  Each field is keyed by its name in "fields", as in a "signal run" signals
+  file. Boolean, enum and score fields list "options"; an option with
+  "explain": true asks for an explanation when the answer is that option.
+    { "type": "boolean", "options": [{ "value": true, "explain": true }] }
+    { "type": "enum", "options": [{ "value": "low" }, { "value": "high",
+      "description": "Blocks the user", "explain": true }] }
+    { "type": "score", "options": [{ "description": "Ignores it" },
+      { "description": "Follows it" }] }      # worth 0, 1, … in order
+  "signal get --json" prints the same shape.
+
 Examples:
   $ lmnr-cli signal create "Refund requests" \\
       --prompt "Detect when the user asks for a refund. Extract the reason." \\
-      --schema '{"properties":{"reason":{"type":"string","description":"Refund reason"}}}'
+      --schema '{"fields":{"reason":{"type":"string","description":"Refund reason"}}}'
 
   $ lmnr-cli signal create "Agent failures" \\
       --prompt "Find failures. Rate severity." \\
-      --schema '{"properties":{"sev":{"type":"string","enum":["low","high"],\
-"description":"Severity"}}}' \\
+      --schema '{"fields":{"sev":{"type":"enum",\
+"options":[{"value":"low"},{"value":"high"}],"description":"Severity"}}}' \\
       --trigger span-name --span-name agent.run \\
       --filter '{"column":"status","operator":"eq","value":"error"}' \\
       --mode realtime --sample-rate 25 --json
 
   $ lmnr-cli signal create "Refund requests" \\
       --prompt "Detect refund asks." \\
-      --schema '{"properties":{"reason":{"type":"string","description":"Refund reason"}}}' \\
+      --schema '{"fields":{"reason":{"type":"string","description":"Refund reason"}}}' \\
       --llm-profile-id 3f6c9f1e-8f4b-4b0e-9d3a-2f4f4a6d8b11 --model gpt-4o
+
+  $ lmnr-cli signal create "Frustrated users" \\
+      --prompt "Was the user frustrated?" \\
+      --schema '{"fields":{"frustrated":{"type":"boolean",\
+"description":"User was frustrated","options":[{"value":true,"explain":true}]}}}'
 `,
     );
 
@@ -571,7 +588,7 @@ Examples:
     .option("--prompt <prompt>", "Replace the LLM instruction")
     .option(
       "--schema <json>",
-      "Replace the payload schema (same shape as create)",
+      "Replace the payload fields (same shape as create)",
     )
     .option(
       "--trigger <kind>",

@@ -23,31 +23,21 @@ const parseJsonArg = (raw: string, what: string): unknown => {
   }
 };
 
-/** `type` and `required` may be omitted; they default to `"object"` / all fields. */
+/**
+ * `{"fields": {...}}`, sent as is: the server checks the fields. A JSON Schema
+ * (`{"properties": {...}}`) still passes through, for schemas written before.
+ */
 export const parseStructuredOutput = (raw: string): SignalStructuredOutput => {
   const parsed = parseJsonArg(raw, "--schema");
   if (!isPlainObject(parsed)) {
     throw new Error(
-      "--schema must be a JSON object like " +
-        '{"type":"object","properties":{...},"required":[...]}',
+      '--schema must be a JSON object like {"fields":{"<name>":{...}}}',
     );
   }
-  if (!isPlainObject(parsed.properties)) {
-    throw new Error('--schema must carry a "properties" object');
+  if (!isPlainObject(parsed.fields) && !isPlainObject(parsed.properties)) {
+    throw new Error('--schema must carry a "fields" object');
   }
-
-  return {
-    type:
-      parsed.type === undefined
-        ? "object"
-        : (parsed.type as SignalStructuredOutput["type"]),
-    properties:
-      parsed.properties as unknown as SignalStructuredOutput["properties"],
-    required:
-      parsed.required === undefined
-        ? Object.keys(parsed.properties)
-        : (parsed.required as string[]),
-  };
+  return parsed as unknown as SignalStructuredOutput;
 };
 
 /**
