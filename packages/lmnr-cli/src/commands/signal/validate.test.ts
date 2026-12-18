@@ -124,20 +124,19 @@ void describe("parseMode", () => {
 });
 
 void describe("parseStructuredOutput", () => {
-  void it("fills omitted type and required from the properties", () => {
-    const parsed = parseStructuredOutput(
-      '{"properties":{"a":{"type":"string"}}}',
-    );
-    expect(parsed.type).toBe("object");
-    expect(parsed.required).toEqual(["a"]);
+  void it("sends fields, or an older JSON Schema, as given", () => {
+    const fields = '{"fields":{"a":{"type":"string"}}}';
+    expect(parseStructuredOutput(fields)).toEqual(JSON.parse(fields));
+    const jsonSchema = '{"properties":{"a":{"type":"string"}}}';
+    expect(parseStructuredOutput(jsonSchema)).toEqual(JSON.parse(jsonSchema));
   });
 
-  void it("rejects non-JSON, non-objects, and a missing properties map", () => {
+  void it("rejects non-JSON, non-objects, and a missing fields map", () => {
     expect(() => parseStructuredOutput("{nope")).toThrow(/not valid JSON/);
     expect(() => parseStructuredOutput('["a"]')).toThrow(
       /must be a JSON object/,
     );
-    expect(() => parseStructuredOutput("{}")).toThrow(/"properties"/);
+    expect(() => parseStructuredOutput("{}")).toThrow(/"fields"/);
   });
 });
 

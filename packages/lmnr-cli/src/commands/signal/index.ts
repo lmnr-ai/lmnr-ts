@@ -2,6 +2,7 @@ import type { LaminarClient } from "@lmnr-ai/client";
 import type {
   Signal,
   SignalFilter,
+  SignalStructuredOutput,
   SignalTrigger,
   SignalVersion,
 } from "@lmnr-ai/types";
@@ -68,12 +69,28 @@ export const describeFilters = (filters: SignalFilter[]): string =>
     ? "none"
     : filters.map((f) => JSON.stringify(f)).join(" AND ");
 
+/** Field names, each with the answers it explains: `frustrated (explains true), sev`. */
+export const describeFields = (
+  fields: SignalStructuredOutput["fields"] = {},
+): string =>
+  Object.entries(fields)
+    .map(([name, field]) => {
+      const options: Array<{ value?: unknown; explain?: boolean }> =
+        "options" in field && field.options ? field.options : [];
+      const explained = options
+        .map((o, i) => ({ ...o, label: o.value ?? i }))
+        .filter((o) => o.explain)
+        .map((o) => String(o.label));
+      return explained.length
+        ? `${name} (explains ${explained.join(", ")})`
+        : name;
+    })
+    .join(", ");
+
 const printSignal = (signal: Signal): void => {
   logger.info(`${signal.name} (${signal.id})`);
   logger.info(`  prompt:       ${signal.prompt}`);
-  const fields = Object.keys(signal.structuredOutput?.properties ?? {}).join(
-    ", ",
-  );
+  const fields = describeFields(signal.structuredOutput?.fields);
   logger.info(`  fields:       ${fields}`);
   logger.info(`  trigger:      ${describeTrigger(signal.trigger)}`);
   logger.info(`  filters:      ${describeFilters(signal.filters)}`);
@@ -173,9 +190,9 @@ export const handleSignalGet = async (
 const printVersion = (entry: SignalVersion): void => {
   logger.info(`v${entry.version}  ${entry.createdAt}`);
   logger.info(`  prompt:  ${entry.definition?.prompt ?? ""}`);
-  const fields = Object.keys(
-    entry.definition?.structuredOutputSchema?.properties ?? {},
-  ).join(", ");
+  const fields = describeFields(
+    entry.definition?.structuredOutputSchema?.fields,
+  );
   logger.info(`  fields:  ${fields}`);
 };
 

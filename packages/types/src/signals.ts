@@ -1,14 +1,35 @@
 /**
- * A signal's payload schema — the structured output the LLM must return. Every
- * field is required; enums are a string field with an `enum` array.
+ * One field of a signal's answer, keyed by its name in `fields`. The same shape
+ * serves `signal create` and `signal run`. An option with `explain: true` asks
+ * for an explanation whenever the answer is that option.
+ */
+export type SignalField = {
+  description?: string;
+} & (
+  | { type: "string" | "number" }
+  /** Options only mark `true` or `false` to explain. */
+  | { type: "boolean"; options?: Array<{ value: boolean; explain?: boolean }> }
+  | {
+      type: "enum";
+      options: Array<{
+        value: string;
+        description?: string;
+        explain?: boolean;
+      }>;
+    }
+  /** Options are worth 0, 1, … in order; 2 to 6 of them. */
+  | {
+      type: "score";
+      options: Array<{ description: string; explain?: boolean }>;
+    }
+);
+
+/**
+ * A signal's payload schema: the fields the judge fills for each event, keyed
+ * by name. Every field is required.
  */
 export interface SignalStructuredOutput {
-  type: "object";
-  properties: Record<
-    string,
-    { type: string; description: string; enum?: string[] }
-  >;
-  required: string[];
+  fields: Record<string, SignalField>;
 }
 
 /**
