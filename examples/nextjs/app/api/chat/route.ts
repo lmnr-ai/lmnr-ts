@@ -32,13 +32,13 @@ Never give medical advice or diagnose conditions.`,
 
     if (llmProvider === "openai") {
       const completion = await openai.chat.completions.create({
-        model: "gpt-4.1-nano",
+        model: "gpt-5.6-luna",
         messages: [systemMessage, ...messages],
       });
       response = completion.choices[0].message.content;
     } else if (llmProvider === "anthropic") {
       const completion = await anthropic.messages.create({
-        model: "claude-3-5-haiku-latest",
+        model: "claude-haiku-4-5",
         system: systemMessage.content,
         messages: messages,
         max_tokens: 1000,
