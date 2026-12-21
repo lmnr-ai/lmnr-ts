@@ -1,9 +1,10 @@
 import {
   type Signal,
   type SignalBackfillResult,
+  type SignalField,
+  type SignalFields,
   type SignalFilter,
   type SignalMode,
-  type SignalStructuredOutput,
   type SignalTrigger,
   type SignalVersion,
 } from "@lmnr-ai/types";
@@ -13,7 +14,13 @@ import { BaseResource, type LaminarAuth } from ".";
 export interface CreateSignalOptions {
   name: string;
   prompt: string;
-  structuredOutput: SignalStructuredOutput;
+  /** The payload fields, keyed by name. Send this or `structuredOutput`. */
+  fields?: SignalFields;
+  /**
+   * Deprecated: a JSON Schema (`{"properties": …}`) the server converts to
+   * fields. Only for schemas written before `fields`.
+   */
+  structuredOutput?: Record<string, unknown>;
   /** Omit for no sampling. */
   sampleRate?: number;
   disabled?: boolean;
@@ -36,31 +43,8 @@ export interface CreateSignalOptions {
 /** Which model answers a signal in a `run` request. */
 export type InlineSignalMode = "decision" | "llm" | "optimized";
 
-/**
- * One field of an inline signal's answer, keyed by its name in `fields`. An
- * option with `explain: true` asks for an explanation whenever the field's
- * answer is that option.
- */
-export type InlineSignalField = {
-  description?: string;
-} & (
-  | { type: "string" | "number" }
-  /** Options only mark `true` or `false` to explain. */
-  | { type: "boolean"; options?: Array<{ value: boolean; explain?: boolean }> }
-  | {
-      type: "enum";
-      options: Array<{
-        value: string;
-        description?: string;
-        explain?: boolean;
-      }>;
-    }
-  /** Options are worth 0, 1, … in order; 2 to 6 of them. */
-  | {
-      type: "score";
-      options: Array<{ description: string; explain?: boolean }>;
-    }
-);
+/** One field of an inline signal's answer: the same shape as a stored signal's. */
+export type InlineSignalField = SignalField;
 
 /**
  * A signal defined inline in a `run` request. `decision` answers boolean, enum
@@ -71,7 +55,7 @@ export interface InlineSignal {
   name: string;
   prompt: string;
   mode: InlineSignalMode;
-  /** Field name → field, like a stored signal's `structuredOutput.fields`. */
+  /** Field name → field, like a stored signal's `fields`. */
   fields: Record<string, InlineSignalField>;
 }
 
@@ -128,7 +112,10 @@ export interface UpdateSignalOptions {
   /** Must stay unique within the project; the id, events, and alerts are kept. */
   name?: string;
   prompt?: string;
-  structuredOutput?: SignalStructuredOutput;
+  /** Replaces every field. Send this or `structuredOutput`. */
+  fields?: SignalFields;
+  /** Deprecated: a JSON Schema the server converts to fields. */
+  structuredOutput?: Record<string, unknown>;
   sampleRate?: number | null;
   disabled?: boolean;
   trigger?: SignalTrigger;

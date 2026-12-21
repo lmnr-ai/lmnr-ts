@@ -1,15 +1,41 @@
 /**
- * A signal's payload schema — the structured output the LLM must return. Every
- * field is required; enums are a string field with an `enum` array.
+ * One field of a signal's answer, keyed by its name in `fields`. The same shape
+ * serves `signal create` and `signal run`. An option with `explain: true` asks
+ * for an explanation whenever the answer is that option.
  */
-export interface SignalStructuredOutput {
-  type: "object";
-  properties: Record<
-    string,
-    { type: string; description: string; enum?: string[] }
-  >;
-  required: string[];
-}
+export type SignalField = {
+  description?: string;
+} & (
+  | { type: "string" | "number" }
+  /** Options say what `true` or `false` means, or mark one to explain. */
+  | {
+      type: "boolean";
+      options?: Array<{
+        value: boolean;
+        description?: string;
+        explain?: boolean;
+      }>;
+    }
+  | {
+      type: "enum";
+      options: Array<{
+        value: string;
+        description?: string;
+        explain?: boolean;
+      }>;
+    }
+  /** Options are worth 0, 1, … in order; 2 to 6 of them. */
+  | {
+      type: "score";
+      options: Array<{ description: string; explain?: boolean }>;
+    }
+);
+
+/**
+ * A signal's payload: the fields the judge fills for each event, keyed by name,
+ * in order. Every field is required.
+ */
+export type SignalFields = Record<string, SignalField>;
 
 /**
  * WHEN a signal is evaluated, decided from a single span batch. A closed set,
@@ -40,7 +66,9 @@ export interface Signal {
   projectId: string;
   name: string;
   prompt: string;
-  structuredOutput: SignalStructuredOutput;
+  fields: SignalFields;
+  /** Deprecated: `fields` compiled to a JSON Schema, for older readers. */
+  structuredOutput?: Record<string, unknown>;
   sampleRate: number | null;
   disabled: boolean;
   createdAt: string;
@@ -56,15 +84,14 @@ export interface Signal {
 }
 
 /**
- * Stored version blob on `GET /signals/{id}/versions`. Schema key is
- * `structuredOutputSchema`, not `structuredOutput` (that name is only on
- * `GET /signals/{id}`). `trigger`/`filters` are stored Filter[] JSON
+ * Stored version blob on `GET /signals/{id}/versions`, with `fields` keyed by
+ * name as on `GET /signals/{id}`. `trigger`/`filters` are stored Filter[] JSON
  * (`signal_triggers.value` / `filters`), not the CLI tagged {@link SignalTrigger}.
  */
 export interface SignalDefinition {
   name: string;
   prompt: string;
-  structuredOutputSchema: SignalStructuredOutput;
+  fields: SignalFields;
   trigger: SignalFilter[];
   filters: SignalFilter[];
   mode: SignalMode;
