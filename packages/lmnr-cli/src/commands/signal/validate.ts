@@ -6,9 +6,9 @@
  */
 
 import type {
+  SignalFields,
   SignalFilter,
   SignalMode,
-  SignalStructuredOutput,
   SignalTrigger,
 } from "@lmnr-ai/types";
 
@@ -24,20 +24,35 @@ const parseJsonArg = (raw: string, what: string): unknown => {
 };
 
 /**
- * `{"fields": {...}}`, sent as is: the server checks the fields. A JSON Schema
- * (`{"properties": {...}}`) still passes through, for schemas written before.
+ * `--schema` as the request's payload part. `{"fields": {...}}` is sent as
+ * top-level `fields`; the server checks them. A JSON Schema
+ * (`{"properties": {...}}`), for schemas written before, is sent as
+ * `structuredOutput`, which the server converts to fields; servers older than
+ * `fields` take only this. Its `type` and `required` may be omitted: they
+ * default to `"object"` and every property, as both servers expect.
  */
-export const parseStructuredOutput = (raw: string): SignalStructuredOutput => {
+export const parseSchema = (
+  raw: string,
+): { fields: SignalFields } | { structuredOutput: Record<string, unknown> } => {
   const parsed = parseJsonArg(raw, "--schema");
   if (!isPlainObject(parsed)) {
     throw new Error(
       '--schema must be a JSON object like {"fields":{"<name>":{...}}}',
     );
   }
-  if (!isPlainObject(parsed.fields) && !isPlainObject(parsed.properties)) {
-    throw new Error('--schema must carry a "fields" object');
+  if (isPlainObject(parsed.fields)) {
+    return { fields: parsed.fields as SignalFields };
   }
-  return parsed as unknown as SignalStructuredOutput;
+  if (isPlainObject(parsed.properties)) {
+    return {
+      structuredOutput: {
+        ...parsed,
+        type: parsed.type ?? "object",
+        required: parsed.required ?? Object.keys(parsed.properties),
+      },
+    };
+  }
+  throw new Error('--schema must carry a "fields" object');
 };
 
 /**

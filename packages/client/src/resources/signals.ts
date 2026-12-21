@@ -2,9 +2,9 @@ import {
   type Signal,
   type SignalBackfillResult,
   type SignalField,
+  type SignalFields,
   type SignalFilter,
   type SignalMode,
-  type SignalStructuredOutput,
   type SignalTrigger,
   type SignalVersion,
 } from "@lmnr-ai/types";
@@ -14,7 +14,13 @@ import { BaseResource, type LaminarAuth } from ".";
 export interface CreateSignalOptions {
   name: string;
   prompt: string;
-  structuredOutput: SignalStructuredOutput;
+  /** The payload fields, keyed by name. Send this or `structuredOutput`. */
+  fields?: SignalFields;
+  /**
+   * Deprecated: a JSON Schema (`{"properties": …}`) the server converts to
+   * fields. Only for schemas written before `fields`.
+   */
+  structuredOutput?: Record<string, unknown>;
   /** Omit for no sampling. */
   sampleRate?: number;
   disabled?: boolean;
@@ -49,7 +55,7 @@ export interface InlineSignal {
   name: string;
   prompt: string;
   mode: InlineSignalMode;
-  /** Field name → field, like a stored signal's `structuredOutput.fields`. */
+  /** Field name → field, like a stored signal's `fields`. */
   fields: Record<string, InlineSignalField>;
 }
 
@@ -106,7 +112,10 @@ export interface UpdateSignalOptions {
   /** Must stay unique within the project; the id, events, and alerts are kept. */
   name?: string;
   prompt?: string;
-  structuredOutput?: SignalStructuredOutput;
+  /** Replaces every field. Send this or `structuredOutput`. */
+  fields?: SignalFields;
+  /** Deprecated: a JSON Schema the server converts to fields. */
+  structuredOutput?: Record<string, unknown>;
   sampleRate?: number | null;
   disabled?: boolean;
   trigger?: SignalTrigger;

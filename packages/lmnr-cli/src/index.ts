@@ -550,7 +550,7 @@ Fields:
       "description": "Blocks the user", "explain": true }] }
     { "type": "score", "options": [{ "description": "Ignores it" },
       { "description": "Follows it" }] }      # worth 0, 1, … in order
-  "signal get --json" prints the same shape.
+  "signal get --json" prints them under "fields".
 
 Examples:
   $ lmnr-cli signal create "Refund requests" \\

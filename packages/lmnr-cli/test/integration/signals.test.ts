@@ -49,7 +49,7 @@ describe("signal update CLI integration — with mock server", () => {
     id: SIGNAL_ID,
     name,
     prompt: "Detect refund asks",
-    structuredOutput: {},
+    fields: {},
     trigger: { type: "rootSpanFinished" },
     filters: [],
     mode: "realtime",

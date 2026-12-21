@@ -1,8 +1,8 @@
 import type { LaminarClient } from "@lmnr-ai/client";
 import type {
   Signal,
+  SignalFields,
   SignalFilter,
-  SignalStructuredOutput,
   SignalTrigger,
   SignalVersion,
 } from "@lmnr-ai/types";
@@ -15,7 +15,7 @@ import {
   parseFilter,
   parseMode,
   parseSampleRate,
-  parseStructuredOutput,
+  parseSchema,
   parseTrigger,
   validateName,
   validatePrompt,
@@ -70,9 +70,7 @@ export const describeFilters = (filters: SignalFilter[]): string =>
     : filters.map((f) => JSON.stringify(f)).join(" AND ");
 
 /** Field names, each with the answers it explains: `frustrated (explains true), sev`. */
-export const describeFields = (
-  fields: SignalStructuredOutput["fields"] = {},
-): string =>
+export const describeFields = (fields: SignalFields = {}): string =>
   Object.entries(fields)
     .map(([name, field]) => {
       const options: Array<{ value?: unknown; explain?: boolean }> =
@@ -90,7 +88,7 @@ export const describeFields = (
 const printSignal = (signal: Signal): void => {
   logger.info(`${signal.name} (${signal.id})`);
   logger.info(`  prompt:       ${signal.prompt}`);
-  const fields = describeFields(signal.structuredOutput?.fields);
+  const fields = describeFields(signal.fields);
   logger.info(`  fields:       ${fields}`);
   logger.info(`  trigger:      ${describeTrigger(signal.trigger)}`);
   logger.info(`  filters:      ${describeFilters(signal.filters)}`);
@@ -190,9 +188,7 @@ export const handleSignalGet = async (
 const printVersion = (entry: SignalVersion): void => {
   logger.info(`v${entry.version}  ${entry.createdAt}`);
   logger.info(`  prompt:  ${entry.definition?.prompt ?? ""}`);
-  const fields = describeFields(
-    entry.definition?.structuredOutputSchema?.fields,
-  );
+  const fields = describeFields(entry.definition?.fields);
   logger.info(`  fields:  ${fields}`);
 };
 
@@ -231,14 +227,14 @@ export const handleSignalCreate = async (
 ): Promise<void> => {
   const validatedName = validateName(name);
   const prompt = validatePrompt(opts.prompt);
-  const structuredOutput = parseStructuredOutput(opts.schema);
+  const payload = parseSchema(opts.schema);
   // undefined → the server applies its default (root span finished / >1000 tokens).
   const trigger = parseTrigger(opts.trigger, opts.spanName ?? []);
 
   const signal = await client.signals.create({
     name: validatedName,
     prompt,
-    structuredOutput,
+    ...payload,
     ...(trigger !== undefined ? { trigger } : {}),
     ...(opts.filter !== undefined
       ? { filters: opts.filter.map(parseFilter) }
@@ -288,9 +284,7 @@ export const handleSignalUpdate = async (
     ...(opts.prompt !== undefined
       ? { prompt: validatePrompt(opts.prompt) }
       : {}),
-    ...(opts.schema !== undefined
-      ? { structuredOutput: parseStructuredOutput(opts.schema) }
-      : {}),
+    ...(opts.schema !== undefined ? parseSchema(opts.schema) : {}),
     ...(opts.sampleRate !== undefined
       ? { sampleRate: parseSampleRate(opts.sampleRate) }
       : {}),

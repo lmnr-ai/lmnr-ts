@@ -7,8 +7,15 @@ export type SignalField = {
   description?: string;
 } & (
   | { type: "string" | "number" }
-  /** Options only mark `true` or `false` to explain. */
-  | { type: "boolean"; options?: Array<{ value: boolean; explain?: boolean }> }
+  /** Options say what `true` or `false` means, or mark one to explain. */
+  | {
+      type: "boolean";
+      options?: Array<{
+        value: boolean;
+        description?: string;
+        explain?: boolean;
+      }>;
+    }
   | {
       type: "enum";
       options: Array<{
@@ -25,12 +32,10 @@ export type SignalField = {
 );
 
 /**
- * A signal's payload schema: the fields the judge fills for each event, keyed
- * by name. Every field is required.
+ * A signal's payload: the fields the judge fills for each event, keyed by name,
+ * in order. Every field is required.
  */
-export interface SignalStructuredOutput {
-  fields: Record<string, SignalField>;
-}
+export type SignalFields = Record<string, SignalField>;
 
 /**
  * WHEN a signal is evaluated, decided from a single span batch. A closed set,
@@ -61,7 +66,9 @@ export interface Signal {
   projectId: string;
   name: string;
   prompt: string;
-  structuredOutput: SignalStructuredOutput;
+  fields: SignalFields;
+  /** Deprecated: `fields` compiled to a JSON Schema, for older readers. */
+  structuredOutput?: Record<string, unknown>;
   sampleRate: number | null;
   disabled: boolean;
   createdAt: string;
@@ -77,15 +84,14 @@ export interface Signal {
 }
 
 /**
- * Stored version blob on `GET /signals/{id}/versions`. Schema key is
- * `structuredOutputSchema`, not `structuredOutput` (that name is only on
- * `GET /signals/{id}`). `trigger`/`filters` are stored Filter[] JSON
+ * Stored version blob on `GET /signals/{id}/versions`, with `fields` keyed by
+ * name as on `GET /signals/{id}`. `trigger`/`filters` are stored Filter[] JSON
  * (`signal_triggers.value` / `filters`), not the CLI tagged {@link SignalTrigger}.
  */
 export interface SignalDefinition {
   name: string;
   prompt: string;
-  structuredOutputSchema: SignalStructuredOutput;
+  fields: SignalFields;
   trigger: SignalFilter[];
   filters: SignalFilter[];
   mode: SignalMode;

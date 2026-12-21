@@ -5,7 +5,7 @@ import {
   parseFilter,
   parseMode,
   parseSampleRate,
-  parseStructuredOutput,
+  parseSchema,
   parseTrigger,
   validateName,
   validatePrompt,
@@ -123,20 +123,27 @@ void describe("parseMode", () => {
   });
 });
 
-void describe("parseStructuredOutput", () => {
-  void it("sends fields, or an older JSON Schema, as given", () => {
-    const fields = '{"fields":{"a":{"type":"string"}}}';
-    expect(parseStructuredOutput(fields)).toEqual(JSON.parse(fields));
-    const jsonSchema = '{"properties":{"a":{"type":"string"}}}';
-    expect(parseStructuredOutput(jsonSchema)).toEqual(JSON.parse(jsonSchema));
+void describe("parseSchema", () => {
+  void it("sends fields top-level, and an older JSON Schema as structuredOutput", () => {
+    expect(parseSchema('{"fields":{"a":{"type":"string"}}}')).toEqual({
+      fields: { a: { type: "string" } },
+    });
+    expect(parseSchema('{"properties":{"a":{"type":"string"}}}')).toEqual({
+      structuredOutput: {
+        type: "object",
+        properties: { a: { type: "string" } },
+        required: ["a"],
+      },
+    });
+    const full =
+      '{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}';
+    expect(parseSchema(full)).toEqual({ structuredOutput: JSON.parse(full) });
   });
 
   void it("rejects non-JSON, non-objects, and a missing fields map", () => {
-    expect(() => parseStructuredOutput("{nope")).toThrow(/not valid JSON/);
-    expect(() => parseStructuredOutput('["a"]')).toThrow(
-      /must be a JSON object/,
-    );
-    expect(() => parseStructuredOutput("{}")).toThrow(/"fields"/);
+    expect(() => parseSchema("{nope")).toThrow(/not valid JSON/);
+    expect(() => parseSchema('["a"]')).toThrow(/must be a JSON object/);
+    expect(() => parseSchema("{}")).toThrow(/"fields"/);
   });
 });
 
