@@ -158,4 +158,111 @@ describe("sql CLI integration — with mock server", () => {
     const parsed = JSON.parse(stdout.trim());
     expect(parsed.error).toBeDefined();
   });
+
+  describe("signal() analysis", () => {
+    let server: http.Server;
+    let port: number;
+    const bodies: Array<Record<string, unknown>> = [];
+
+    const ndjson = (events: unknown[]) =>
+      events.map((e) => JSON.stringify(e) + "\n").join("");
+
+    beforeAll(async () => {
+      server = http.createServer((req, res) => {
+        let raw = "";
+        req.on("data", (chunk) => {
+          raw += chunk;
+        });
+        req.on("end", () => {
+          const body = JSON.parse(raw || "{}");
+          bodies.push(body);
+          if (body.signalAnalysis === "run") {
+            res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+            res.end(
+              ndjson([
+                { type: "analysis", id: "an-1", totalRuns: 2 },
+                {
+                  type: "progress",
+                  doneRuns: 2,
+                  failedRuns: 0,
+                  unanswerableRuns: 1,
+                  totalRuns: 2,
+                },
+                { type: "preview", data: [{ id: "t1", f: null }] },
+                { type: "rows", data: [{ id: "t1", f: true }] },
+                {
+                  type: "done",
+                  id: "an-1",
+                  status: "completed",
+                  unanswerableRuns: 1,
+                },
+              ]),
+            );
+            return;
+          }
+          res.writeHead(409, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error: "Signal analysis required",
+              code: "analysis_required",
+              traces: 5,
+              tracesToAnalyze: 4,
+              questions: 1,
+            }),
+          );
+        });
+      });
+      port = await new Promise<number>((resolve) => {
+        server.listen(0, () => resolve((server.address() as any).port));
+      });
+    });
+
+    afterAll(async () => {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    const target = () => [
+      "--project-id",
+      "fake-project",
+      "--base-url",
+      `http://localhost:${port}`,
+      "--port",
+      String(port),
+    ];
+
+    it("plan 409 exits 25 with the counts in the JSON error", async () => {
+      const { stdout, exitCode } = await runCli([
+        "sql",
+        "query",
+        "SELECT id, signal('q?', 'bool') FROM traces",
+        "--json",
+        ...target(),
+      ]);
+
+      expect(exitCode).toBe(25);
+      expect(bodies[bodies.length - 1]).not.toHaveProperty("signalAnalysis");
+      const parsed = JSON.parse(stdout.trim());
+      expect(parsed.error).toContain(
+        "asks 1 signal() question about 5 traces, and 4 traces still need " +
+          "analysis",
+      );
+      expect(parsed.error).toContain("--signal-analysis run");
+    });
+
+    it("run prints only the final rows on stdout in --json mode", async () => {
+      const { stdout, exitCode } = await runCli([
+        "sql",
+        "query",
+        "SELECT id, signal('q?', 'bool') AS f FROM traces",
+        "--signal-analysis",
+        "run",
+        "--json",
+        ...target(),
+      ]);
+
+      expect(exitCode).toBe(0);
+      expect(bodies[bodies.length - 1]?.signalAnalysis).toBe("run");
+      expect(JSON.parse(stdout)).toEqual([{ id: "t1", f: true }]);
+    });
+  });
 });

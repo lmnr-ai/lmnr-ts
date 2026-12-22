@@ -64,6 +64,9 @@ export const laminarKeyRejected = (m: string) =>
   new CliError("laminar_key_rejected", 24, m);
 export const laminarUnreachable = (m: string) =>
   new CliError("laminar_unreachable", 24, m);
+// `sql query` uses signal() and traces still need LLM analysis (plan mode).
+export const analysisRequired = (m: string) =>
+  new CliError("analysis_required", 25, m);
 // Eval dataset API failures without an exit code of their own.
 export const storageNotConfigured = (m: string) =>
   new CliError("storage_not_configured", 1, m);

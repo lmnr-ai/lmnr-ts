@@ -108,10 +108,14 @@ honored, and are auto-loaded from a `.env` / `.env.local` in the working directo
 ### [`sql`](src/commands/sql/README.md) - SQL Queries
 
 Run SQL queries against your Laminar project data (spans, traces, events, and more).
+Use `signal('question', type)` to have an LLM answer a question about each trace
+(available on Laminar Cloud); `--signal-analysis run` runs the analysis.
 
 ```bash
 lmnr-cli sql query "SELECT * FROM spans LIMIT 10" --json
 lmnr-cli sql schema                                      # Show available tables
+lmnr-cli sql query "SELECT id, signal('Did the agent finish the task?', 'bool') AS done FROM traces LIMIT 20" --signal-analysis run
+lmnr-cli sql analyses list                               # Recent signal() analyses
 ```
 
 ### [`dataset`](src/commands/dataset/README.md) - Dataset Management
