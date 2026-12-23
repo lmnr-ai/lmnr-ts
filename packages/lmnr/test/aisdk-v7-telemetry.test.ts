@@ -3,6 +3,8 @@ import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { TracingLevel } from "@lmnr-ai/types";
 import { context, SpanStatusCode, trace } from "@opentelemetry/api";
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
+import { experimental_decide, registerTelemetry } from "ai";
+import { Experimental_DecisionMockModelV4 } from "ai/test";
 
 import { observe, withTracingLevel } from "../src/decorators";
 import { Laminar } from "../src/laminar";
@@ -903,6 +905,117 @@ void describe("AI SDK v7 LaminarTelemetry integration", () => {
       assert.equal(span.status.code, SpanStatusCode.ERROR);
       assert.equal(span.status.message, "empty choices");
       assert.equal(span.events[0]?.name, "exception");
+    });
+
+    // The cases above feed synthetic events. These run the real
+    // `experimental_decide`, so a rename of the hooks its restricted
+    // dispatcher calls shows up here as a missing span.
+    const mkDecisionModel = (
+      doDecide?: NonNullable<
+        ConstructorParameters<typeof Experimental_DecisionMockModelV4>[0]
+      >["doDecide"],
+    ) =>
+      new Experimental_DecisionMockModelV4({
+        provider: "openai.decision",
+        modelId: "gpt-6-luna",
+        doDecide:
+          doDecide ??
+          (async () => ({
+            answers: {
+              queue: { type: "choice", choice: "billing" },
+              urgent: { type: "boolean", probability: 0.91 },
+            },
+            usage: { inputTokens: 40, outputTokens: 4 },
+            warnings: [],
+            response: { id: "dec-123", modelId: "gpt-6-luna-2026-09-01" },
+          })),
+      });
+    const realQuestions = {
+      queue: {
+        type: "choice" as const,
+        instructions: "Which support queue should handle this ticket?",
+        criteria: { billing: "Charges and refunds", technical: "Bugs" },
+      },
+      urgent: { type: "boolean" as const, instructions: "Is this urgent?" },
+    };
+
+    void it("records the span for a real experimental_decide call", async () => {
+      const tel = new LaminarAiSdkTelemetry();
+      await experimental_decide({
+        model: mkDecisionModel(),
+        state: "I was charged twice this month.",
+        questions: realQuestions,
+        telemetry: { integrations: [tel as any], functionId: "triage" },
+      });
+
+      const spans = exporter.getFinishedSpans();
+      assert.equal(spans.length, 1);
+      const [span] = spans;
+      assert.equal(span.name, "ai.decide triage");
+      assert.equal(span.attributes[SPAN_TYPE], "LLM");
+      assert.equal(span.status.code, SpanStatusCode.OK);
+      assert.equal(span.attributes["gen_ai.request.model"], "gpt-6-luna");
+      assert.equal(
+        span.attributes["gen_ai.response.model"],
+        "gpt-6-luna-2026-09-01",
+      );
+      assert.equal(span.attributes["gen_ai.usage.input_tokens"], 40);
+      assert.deepEqual(
+        JSON.parse(span.attributes["gen_ai.input.messages"] as string),
+        [{ role: "user", content: "I was charged twice this month." }],
+      );
+      const [output] = JSON.parse(
+        span.attributes["gen_ai.output.messages"] as string,
+      );
+      assert.equal(JSON.parse(output.content).queue.choice, "billing");
+    });
+
+    void it("records experimental_decide through registerTelemetry", async () => {
+      const g = globalThis as { AI_SDK_TELEMETRY_INTEGRATIONS?: unknown[] };
+      const previous = g.AI_SDK_TELEMETRY_INTEGRATIONS;
+      g.AI_SDK_TELEMETRY_INTEGRATIONS = [];
+      try {
+        registerTelemetry(new LaminarAiSdkTelemetry() as any);
+        await observe({ name: "outer" }, () =>
+          experimental_decide({
+            model: mkDecisionModel(),
+            state: { ticket: "refund" },
+            questions: realQuestions,
+          }),
+        );
+      } finally {
+        g.AI_SDK_TELEMETRY_INTEGRATIONS = previous;
+      }
+
+      const spans = exporter.getFinishedSpans();
+      const decide = spans.find((s) => s.name === "ai.decide");
+      const outer = spans.find((s) => s.name === "outer");
+      assert.ok(decide, "ai.decide span was not exported");
+      assert.ok(outer);
+      assert.equal(
+        decide.parentSpanContext?.spanId,
+        outer.spanContext().spanId,
+      );
+    });
+
+    void it("marks a failed real experimental_decide call as ERROR", async () => {
+      const tel = new LaminarAiSdkTelemetry();
+      await assert.rejects(
+        experimental_decide({
+          model: mkDecisionModel(async () => {
+            throw new Error("decisions endpoint down");
+          }),
+          state: "I was charged twice this month.",
+          questions: realQuestions,
+          maxRetries: 0,
+          telemetry: { integrations: [tel as any] },
+        }),
+      );
+
+      const [span] = exporter.getFinishedSpans();
+      assert.equal(span.name, "ai.decide");
+      assert.equal(span.status.code, SpanStatusCode.ERROR);
+      assert.equal(span.status.message, "decisions endpoint down");
     });
   });
 
