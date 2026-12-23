@@ -5,7 +5,7 @@ import type { GlobalOpts } from "../../auth/with-client";
 import { analysisRequired } from "../../errors";
 import { toCsv } from "../../utils/csv";
 import { initializeLogger } from "../../utils/logger";
-import { outputJson, printData } from "../../utils/output";
+import { emitErr, outputJson, printData } from "../../utils/output";
 import { renderTable } from "../../utils/table";
 
 const logger = initializeLogger();
@@ -31,9 +31,10 @@ const analysisRequiredMessage = (err: SqlAnalysisRequiredError): string =>
  * one plain log line per change otherwise (keep-alives repeat the counts, so
  * unchanged counts print nothing).
  *
- * On a TTY every line is a direct, synchronous `process.stderr.write`. The
- * logger's pretty stream writes asynchronously, so a logger line could land
- * after a later redraw and split the progress line.
+ * On a TTY every line is a direct, synchronous stderr write. The logger's
+ * pretty stream writes asynchronously, so a logger line could land after a
+ * later redraw and split the progress line. Full lines go through `emitErr` so
+ * a debug session still records them; redraws are not recorded.
  */
 const createProgressReporter = () => {
   const tty = Boolean(process.stderr.isTTY) && logger.isLevelEnabled("info");
@@ -68,7 +69,7 @@ const createProgressReporter = () => {
     info: (text: string): void => {
       endLine();
       if (tty) {
-        process.stderr.write(`${text}\n`);
+        emitErr(`${text}\n`);
       } else {
         logger.info(text);
       }

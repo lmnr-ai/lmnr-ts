@@ -2,6 +2,7 @@ import { type LaminarClient, SqlAnalysisRequiredError } from "@lmnr-ai/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CliError } from "../../errors";
+import { getCapturedOutput } from "../../utils/command-capture";
 import { handleSqlQuery } from "./index";
 
 const mockQuery = vi.fn();
@@ -354,6 +355,13 @@ describe("handleSqlQuery", () => {
       "Signal analysis an-1: completed, 3 unanswerable\n",
     ]);
     expect(mockLogger.info.mock.calls.map((c) => c[0])).toEqual(["1 row(s)"]);
+    // A debug session still records the status lines, not the redraws.
+    const captured = getCapturedOutput().stderr ?? "";
+    expect(captured).toContain("Signal analysis an-1: 40 runs to do\n");
+    expect(captured).toContain(
+      "Signal analysis an-1: completed, 3 unanswerable\n",
+    );
+    expect(captured).not.toContain("Analyzing:");
     // Rows print exactly as without analysis (CSV by default).
     expect(stdout()).toBe("id,f\nt1,true");
   });
