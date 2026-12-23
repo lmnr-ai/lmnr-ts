@@ -107,6 +107,46 @@ const ndjsonResponse = (chunks: string[]) => {
 const line = (event: unknown) => JSON.stringify(event) + "\n";
 
 void describe("SQL Resource signal analysis", () => {
+  void it("cancels the stream when a callback throws", async () => {
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    // Stays open, like a running analysis: only a cancel ends it.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(line({ type: "analysis", id: "a1", totalRuns: 4 })),
+        );
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    global.fetch = mock.fn(
+      () =>
+        new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "application/x-ndjson" },
+        }),
+    ) as any;
+    const sql = new SqlResource("https://api.test.com:443", userToken);
+
+    await assert.rejects(
+      () =>
+        sql.query(
+          "SELECT 1",
+          {},
+          {
+            signalAnalysis: "run",
+            onAnalysis: () => {
+              throw new Error("callback failed");
+            },
+          },
+        ),
+      /callback failed/,
+    );
+    assert.strictEqual(cancelled, true);
+  });
+
   void it("omits signalAnalysis from the body unless it is set", async () => {
     const mockFetch = mock.fn(() => jsonResponse(200, { data: [] }));
     global.fetch = mockFetch as any;

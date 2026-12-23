@@ -344,16 +344,16 @@ describe("handleSqlQuery", () => {
       }),
     );
 
+    // All analysis lines are direct writes, in order: the logger's stream is
+    // asynchronous and could land after a redraw.
     expect(writeSpy.mock.calls.map((c) => c[0])).toEqual([
+      "Signal analysis an-1: 40 runs to do\n",
       "\r\x1b[2KAnalyzing: 12/40 runs done (1 failed)",
       "\r\x1b[2KAnalyzing: 40/40 runs done (1 failed)",
       "\n",
+      "Signal analysis an-1: completed, 3 unanswerable\n",
     ]);
-    expect(mockLogger.info.mock.calls.map((c) => c[0])).toEqual([
-      "Signal analysis an-1: 40 runs to do",
-      "Signal analysis an-1: completed, 3 unanswerable",
-      "1 row(s)",
-    ]);
+    expect(mockLogger.info.mock.calls.map((c) => c[0])).toEqual(["1 row(s)"]);
     // Rows print exactly as without analysis (CSV by default).
     expect(stdout()).toBe("id,f\nt1,true");
   });

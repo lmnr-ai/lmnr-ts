@@ -10,7 +10,7 @@ import { renderTable } from "../../utils/table";
 
 const logger = initializeLogger();
 
-export type SqlQueryOpts = GlobalOpts & {
+type SqlQueryOpts = GlobalOpts & {
   signalAnalysis?: SqlSignalAnalysisMode;
 };
 
@@ -30,6 +30,10 @@ const analysisRequiredMessage = (err: SqlAnalysisRequiredError): string =>
  * Renders `run`-mode progress on stderr: one line redrawn in place on a TTY,
  * one plain log line per change otherwise (keep-alives repeat the counts, so
  * unchanged counts print nothing).
+ *
+ * On a TTY every line is a direct, synchronous `process.stderr.write`. The
+ * logger's pretty stream writes asynchronously, so a logger line could land
+ * after a later redraw and split the progress line.
  */
 const createProgressReporter = () => {
   const tty = Boolean(process.stderr.isTTY) && logger.isLevelEnabled("info");
@@ -63,7 +67,11 @@ const createProgressReporter = () => {
     /** Log a full line, first ending a redrawn progress line. */
     info: (text: string): void => {
       endLine();
-      logger.info(text);
+      if (tty) {
+        process.stderr.write(`${text}\n`);
+      } else {
+        logger.info(text);
+      }
     },
     endLine,
   };

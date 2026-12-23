@@ -263,18 +263,25 @@ export class SqlResource extends BaseResource {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let newline = buffer.indexOf("\n");
-      while (newline !== -1) {
-        onLine(buffer.slice(0, newline));
-        buffer = buffer.slice(newline + 1);
-        newline = buffer.indexOf("\n");
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newline = buffer.indexOf("\n");
+        while (newline !== -1) {
+          onLine(buffer.slice(0, newline));
+          buffer = buffer.slice(newline + 1);
+          newline = buffer.indexOf("\n");
+        }
       }
+      onLine(buffer + decoder.decode());
+    } catch (err) {
+      // A callback threw (or the read failed): close the request rather than
+      // leave it open until the analysis ends. The analysis keeps running.
+      await reader.cancel().catch(() => undefined);
+      throw err;
     }
-    onLine(buffer + decoder.decode());
 
     // A 200 status prefix would mislead here, so these are plain errors.
     if (failure !== undefined) {
