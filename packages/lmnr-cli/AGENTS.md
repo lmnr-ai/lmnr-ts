@@ -58,3 +58,4 @@ If you are going to build out a new feature, make sure you read that article to 
 - `src/commands/setup/AGENTS.md` - probing an existing project API key
 - `src/commands/signal/AGENTS.md` - trigger / filter / mode flags, repeatable flags, partial updates, backfill
 - `src/commands/skill/AGENTS.md` - skill install core and its two failure policies
+- `src/commands/sql/AGENTS.md` - `signal()` analysis modes (`--signal-analysis`), the run stream and progress rendering, `sql analyses`

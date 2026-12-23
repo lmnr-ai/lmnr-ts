@@ -228,3 +228,7 @@ export type {
   CreateSignalOptions,
   UpdateSignalOptions,
 } from "./resources/signals";
+export {
+  SqlAnalysisRequiredError,
+  type SqlQueryOptions,
+} from "./resources/sql";

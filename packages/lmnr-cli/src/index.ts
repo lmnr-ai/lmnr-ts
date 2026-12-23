@@ -67,6 +67,11 @@ import {
 import { collectFlag } from "./commands/signal/validate";
 import { handleSkillAdd, handleSkillUpdate } from "./commands/skill";
 import { handleSqlQuery } from "./commands/sql";
+import {
+  handleSqlAnalysesCancel,
+  handleSqlAnalysesGet,
+  handleSqlAnalysesList,
+} from "./commands/sql/analyses";
 import { handleSqlSchema } from "./commands/sql/schema";
 import { handleStatus } from "./commands/status";
 import { handleTraceTagAdd } from "./commands/trace";
@@ -250,7 +255,14 @@ async function main() {
   const sqlQueryCmd = sqlCmd
     .command("query")
     .description("Execute a SQL query")
-    .argument("<query>", "SQL query string");
+    .argument("<query>", "SQL query string")
+    .addOption(
+      new Option(
+        "--signal-analysis <mode>",
+        "What to do when signal() questions lack saved answers " +
+          "(default: plan; see below)",
+      ).choices(["plan", "run", "skip"]),
+    );
   withTrackingOptions(sqlQueryCmd)
     .action(withProjectClient(handleSqlQuery))
     .addHelpText(
@@ -258,6 +270,20 @@ async function main() {
       `
 Run \`lmnr-cli sql schema\` for the tables and columns you can query. The
 schema is served by the API, so it always matches the running server.
+
+signal('question', type) asks an LLM a question about each trace (available on
+Laminar Cloud). type is 'bool', 'string', 'number', an enum array
+['a', 'b', ...], or a score [0, max] with max 1 to 5. It goes only in the
+SELECT list of one query over traces with no joins, one row per trace. Its
+WHERE and LIMIT pick exactly the traces analyzed, so filter or aggregate on the
+answers in an outer query or CTE. Answers are saved and reused.
+
+When some traces still need analysis, --signal-analysis decides:
+  plan (default)  fail with the trace/question counts (exit code 25)
+  run             analyze them, with progress on stderr, then print the rows
+  skip            print saved answers only; unanswered questions read null
+An analysis keeps running if the command is interrupted. Rerun the same query
+with --signal-analysis run to attach to it; see \`lmnr-cli sql analyses\`.
 
 When a debug session is active in this directory, the command (and its args) is
 recorded into that session as a \`command\` block so a reviewer sees what ran.
@@ -274,8 +300,42 @@ Examples:
   $ lmnr-cli sql query "SELECT * FROM spans LIMIT 10" --pretty
   $ lmnr-cli sql query "SELECT * FROM spans LIMIT 10" --reasoning "checking error rate"
   $ lmnr-cli sql query "SELECT * FROM spans LIMIT 10" --no-track
+  $ lmnr-cli sql query "SELECT * FROM (SELECT id, signal('Is the user frustrated?', 'bool') AS f FROM traces WHERE start_time > now() - INTERVAL 1 DAY LIMIT 100) WHERE f" --signal-analysis run
 `,
     );
+
+  const sqlAnalysesCmd = sqlCmd
+    .command("analyses")
+    .description("List, inspect, and cancel signal() analyses")
+    .addHelpText(
+      "after",
+      `
+A signal analysis is the LLM work a \`sql query --signal-analysis run\` starts
+for the traces whose signal() questions have no saved answer yet.
+
+Examples:
+  $ lmnr-cli sql analyses list
+  $ lmnr-cli sql analyses get <analysis-id> --json
+  $ lmnr-cli sql analyses cancel <analysis-id>
+`,
+    );
+
+  sqlAnalysesCmd
+    .command("list")
+    .description("List the project's recent signal analyses (up to 50)")
+    .action(withProjectClient(handleSqlAnalysesList));
+
+  sqlAnalysesCmd
+    .command("get")
+    .description("Show one signal analysis and its progress")
+    .argument("<analysis-id>", "Analysis UUID")
+    .action(withProjectClient(handleSqlAnalysesGet));
+
+  sqlAnalysesCmd
+    .command("cancel")
+    .description("Cancel a running signal analysis (saved answers are kept)")
+    .argument("<analysis-id>", "Analysis UUID")
+    .action(withProjectClient(handleSqlAnalysesCancel));
 
   sqlCmd
     .command("schema")
@@ -1670,6 +1730,7 @@ Examples:
   lmnr-cli status                                          # Show user, project, and debug session
   lmnr-cli sql query "SELECT * FROM spans LIMIT 10" --json # Query spans
   lmnr-cli sql schema                                      # Show available tables
+  lmnr-cli sql analyses list                               # Recent signal() analyses
   lmnr-cli eval run --remote                               # Run Harbor evals in Laminar sandboxes
   lmnr-cli eval dataset pull                               # Pull eval dataset tasks pinned in dataset.toml
   lmnr-cli debug session new                               # Mint a fresh debug session

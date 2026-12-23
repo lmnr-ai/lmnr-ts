@@ -6,6 +6,7 @@ export * from "./initialize-options";
 export * from "./llm-profiles";
 export * from "./session-block";
 export * from "./signals";
+export * from "./sql-analysis";
 export * from "./sql-schema";
 export * from "./tracing";
 export * from "./utils";

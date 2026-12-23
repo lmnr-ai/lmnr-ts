@@ -48,6 +48,62 @@ lmnr-cli sql query "SELECT * FROM spans LIMIT 10" --json
 lmnr-cli sql query "SELECT t.id, s.name FROM traces t JOIN spans s ON t.id = s.trace_id" --json
 ```
 
+**Options:**
+
+- `--signal-analysis <plan|run|skip>` - What to do when the query's `signal()`
+  questions don't have saved answers for every trace yet (see below). When the
+  flag is omitted the API's default, `plan`, applies.
+
+#### Asking questions about traces with `signal()`
+
+`signal('question', type)` asks an LLM a question about each trace a query
+selects. It is available on Laminar Cloud.
+
+- `type` is `'bool'`, `'string'`, `'number'`, an enum array `['a', 'b', ...]`,
+  or a score `[0, max]` with `max` from 1 to 5.
+- It goes only in the `SELECT` list of one query over `traces`, with no joins,
+  one row per trace. That query's `WHERE` and `LIMIT` are exactly the traces
+  analyzed, so filter or aggregate on the answers in an outer query or CTE.
+- Answers are saved. A query whose questions are all answered runs like any
+  other query, whatever the mode.
+
+Otherwise `--signal-analysis` decides:
+
+| Mode             | Behavior                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------- |
+| `plan` (default) | No LLM calls. Fails with the trace and question counts (exit code 25, `analysis_required`). |
+| `run`            | Analyzes the missing traces with progress on stderr, then prints the rows.                  |
+| `skip`           | Prints saved answers only. Unanswered questions read `null`.                                |
+
+With `run`, stderr shows the analysis id, then `Analyzing: 12/40 runs done (1 failed)`
+(redrawn in place on a terminal, one line per change otherwise), then the final
+status and the count of runs the LLM could not answer. The rows print exactly
+as without analysis (CSV, `--json`, or `--pretty`), so `--json` stdout stays a
+single JSON array. An analysis keeps running if the command is interrupted:
+run the same query with `--signal-analysis run` again to attach to it.
+
+```bash
+# How many traces would be analyzed? (plan is the default)
+lmnr-cli sql query "SELECT id, signal('Is the user frustrated?', 'bool') AS f FROM traces WHERE start_time > now() - INTERVAL 1 DAY LIMIT 100"
+
+# Analyze them, then keep only the frustrated ones
+lmnr-cli sql query "SELECT * FROM (SELECT id, signal('Is the user frustrated?', 'bool') AS f FROM traces WHERE start_time > now() - INTERVAL 1 DAY LIMIT 100) WHERE f" --signal-analysis run
+
+# Saved answers only, without starting any analysis
+lmnr-cli sql query "SELECT id, signal('Which tool failed?', ['search', 'browser', 'none']) AS tool FROM traces LIMIT 100" --signal-analysis skip --json
+```
+
+### `sql analyses`
+
+List, inspect, and cancel the signal analyses that `--signal-analysis run`
+queries started. All three accept `--json`.
+
+```bash
+lmnr-cli sql analyses list                 # Up to 50 recent analyses, newest first
+lmnr-cli sql analyses get <analysis-id>    # Status, progress, and the query
+lmnr-cli sql analyses cancel <analysis-id> # Stop it; answers saved so far are kept
+```
+
 ### `sql schema`
 
 Show available tables and their columns.
