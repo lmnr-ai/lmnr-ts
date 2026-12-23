@@ -33,6 +33,91 @@ export interface CreateSignalOptions {
   model?: string;
 }
 
+/** Which model answers a signal in a `run` request. */
+export type InlineSignalMode = "decision" | "llm" | "optimized";
+
+/**
+ * One field of an inline signal's answer, keyed by its name in `fields`. An
+ * option with `explain: true` asks for an explanation whenever the field's
+ * answer is that option.
+ */
+export type InlineSignalField = {
+  description?: string;
+} & (
+  | { type: "string" | "number" }
+  /** Options only mark `true` or `false` to explain. */
+  | { type: "boolean"; options?: Array<{ value: boolean; explain?: boolean }> }
+  | {
+      type: "enum";
+      options: Array<{
+        value: string;
+        description?: string;
+        explain?: boolean;
+      }>;
+    }
+  /** Options are worth 0, 1, … in order; 2 to 6 of them. */
+  | {
+      type: "score";
+      options: Array<{ description: string; explain?: boolean }>;
+    }
+);
+
+/**
+ * A signal defined inline in a `run` request. `decision` answers boolean, enum
+ * and score fields with one Decision model request; `llm` runs the LLM agent;
+ * `optimized` decides, then reruns on the LLM when an answer is one to explain.
+ */
+export interface InlineSignal {
+  name: string;
+  prompt: string;
+  mode: InlineSignalMode;
+  /** Field name → field, like a stored signal's `structuredOutput.fields`. */
+  fields: Record<string, InlineSignalField>;
+}
+
+export interface SignalRunTrajectory {
+  id: string;
+  /** An ATIF trajectory. */
+  trajectory: unknown;
+}
+
+export interface RunSignalsOptions {
+  signals: InlineSignal[];
+  trajectories: SignalRunTrajectory[];
+  signal?: AbortSignal;
+}
+
+/** A trajectory step that bears on an answer, from the Decision model. */
+export interface SignalRunEvidence {
+  step_id: number;
+  confidence: number;
+}
+
+/**
+ * One response line: the answer of one signal on one trajectory. `result` is
+ * null when an `llm` run found nothing.
+ */
+export type SignalRunLine =
+  | {
+      id: string;
+      signal: string;
+      route: "decision" | "llm" | "hybrid";
+      result: Record<string, unknown> | null;
+      explanations?: Record<string, string>;
+      evidence?: Record<string, SignalRunEvidence[]>;
+    }
+  | { id: string; signal: string; error: { code: string; message: string } };
+
+/** A 400 from `run`: the server checks the whole request before it runs anything. */
+export class InvalidSignalRunError extends Error {
+  constructor(
+    message: string,
+    public readonly details: string[],
+  ) {
+    super(message);
+  }
+}
+
 /**
  * A partial patch. Every field is optional and an ABSENT field leaves the stored
  * value alone. `sampleRate: null` clears sampling, `filters: []` clears filters.
@@ -183,5 +268,57 @@ export class SignalsResource extends BaseResource {
       await this.handleErrorMessage(response);
     }
     return response.json() as Promise<SignalBackfillResult>;
+  }
+
+  /**
+   * Runs every signal on every trajectory (`POST /signals/run`) and yields one line
+   * per trajectory × signal as each run finishes. The request stays open until the
+   * last line; aborting it stops the runs that have not finished.
+   */
+  public async *run(options: RunSignalsOptions): AsyncGenerator<SignalRunLine> {
+    const response = await fetch(
+      `${this.baseHttpUrl}${this.apiPrefix}/signals/run`,
+      {
+        method: "POST",
+        headers: { ...this.headers(), Accept: "application/x-ndjson" },
+        body: JSON.stringify({
+          signals: options.signals,
+          trajectories: options.trajectories,
+        }),
+        signal: options.signal,
+      },
+    );
+    if (response.status === 400) {
+      const text = await response.text();
+      let body: { error?: unknown; details?: unknown } = {};
+      try {
+        body = JSON.parse(text) as typeof body;
+      } catch {
+        // Not JSON: actix rejected the body before the handler ran.
+      }
+      const details = Array.isArray(body.details)
+        ? body.details.map(String)
+        : [];
+      throw new InvalidSignalRunError(
+        typeof body.error === "string" ? body.error : text,
+        details,
+      );
+    }
+    if (!response.ok || !response.body) {
+      await this.handleErrorMessage(response);
+    }
+    const decoder = new TextDecoder();
+    let buffered = "";
+    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+      buffered += decoder.decode(chunk, { stream: true });
+      let newline = buffered.indexOf("\n");
+      while (newline >= 0) {
+        const line = buffered.slice(0, newline).trim();
+        buffered = buffered.slice(newline + 1);
+        if (line) yield JSON.parse(line) as SignalRunLine;
+        newline = buffered.indexOf("\n");
+      }
+    }
+    if (buffered.trim()) yield JSON.parse(buffered) as SignalRunLine;
   }
 }
