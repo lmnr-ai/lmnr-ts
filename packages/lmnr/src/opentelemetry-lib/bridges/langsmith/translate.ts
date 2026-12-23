@@ -531,19 +531,27 @@ const providerUsage = (outputs: unknown): Json | undefined => {
       total_tokens: usage.totalTokens,
     };
   }
-  if ("input_tokens" in usage) {
-    const cacheRead = asNumber(usage.cache_read_input_tokens);
+  if ("input_tokens" in usage || "output_tokens" in usage) {
+    const inputDetails = asObject(usage.input_tokens_details) ?? {};
+    const outputDetails = asObject(usage.output_tokens_details) ?? {};
+    const anthropicCacheRead = asNumber(usage.cache_read_input_tokens);
     const cacheWrite = asNumber(usage.cache_creation_input_tokens);
+    const cacheRead =
+      anthropicCacheRead ?? asNumber(inputDetails.cached_tokens);
     let inputTokens = asNumber(usage.input_tokens);
-    if (inputTokens !== undefined && (cacheRead || cacheWrite)) {
-      inputTokens += (cacheRead ?? 0) + (cacheWrite ?? 0);
+    if (inputTokens !== undefined && (anthropicCacheRead || cacheWrite)) {
+      inputTokens += (anthropicCacheRead ?? 0) + (cacheWrite ?? 0);
     }
     return {
       input_tokens: inputTokens,
       output_tokens: usage.output_tokens,
+      total_tokens: usage.total_tokens,
       input_token_details: {
         cache_read: cacheRead,
         cache_creation: cacheWrite,
+      },
+      output_token_details: {
+        reasoning: outputDetails.reasoning_tokens,
       },
     };
   }
