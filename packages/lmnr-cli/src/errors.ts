@@ -64,6 +64,13 @@ export const laminarKeyRejected = (m: string) =>
   new CliError("laminar_key_rejected", 24, m);
 export const laminarUnreachable = (m: string) =>
   new CliError("laminar_unreachable", 24, m);
+// 25 and 26 are taken by `signal run`.
+export const trajectoriesFailed = (m: string) =>
+  new CliError("trajectories_failed", 27, m);
+export const invalidTrajectorySource = (m: string) =>
+  new CliError("invalid_trajectory_source", 28, m);
+export const confirmationRequired = (m: string) =>
+  new CliError("confirmation_required", 28, m);
 // Eval dataset API failures without an exit code of their own.
 export const storageNotConfigured = (m: string) =>
   new CliError("storage_not_configured", 1, m);

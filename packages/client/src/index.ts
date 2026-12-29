@@ -12,6 +12,7 @@ import { SignalsResource } from "./resources/signals";
 import { SqlResource } from "./resources/sql";
 import { TagsResource } from "./resources/tags";
 import { TracesResource } from "./resources/traces";
+import { TrajectoriesResource } from "./resources/trajectories";
 import { loadEnv } from "./utils";
 
 export class LaminarClient {
@@ -31,6 +32,7 @@ export class LaminarClient {
   private _sql: SqlResource;
   private _tags: TagsResource;
   private _traces: TracesResource;
+  private _trajectories: TrajectoriesResource;
 
   constructor({
     baseUrl,
@@ -96,6 +98,7 @@ export class LaminarClient {
     this._sql = new SqlResource(this.baseUrl, this.auth);
     this._tags = new TagsResource(this.baseUrl, this.auth);
     this._traces = new TracesResource(this.baseUrl, this.auth);
+    this._trajectories = new TrajectoriesResource(this.baseUrl, this.auth);
   }
 
   /**
@@ -204,6 +207,11 @@ export class LaminarClient {
   public get traces() {
     return this._traces;
   }
+
+  /** ATIF trajectories, stored as traces. */
+  public get trajectories() {
+    return this._trajectories;
+  }
 }
 
 export type { CliProject, ProjectKeyProbe } from "./resources/cli";
@@ -228,3 +236,4 @@ export type {
   CreateSignalOptions,
   UpdateSignalOptions,
 } from "./resources/signals";
+export type { TrajectoryUploadResult } from "./resources/trajectories";

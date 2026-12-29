@@ -23,10 +23,12 @@ Command-specific notes live in nested `AGENTS.md` files next to the code (each w
   server-side replay cache v2 (see `@lmnr-ai/lmnr` `src/debug/`). Do NOT
   re-introduce a `@lmnr-ai/lmnr` peer dep or the previously-known circular
   dependency.
-- lmnr-cli imports `@lmnr-ai/client` / `@lmnr-ai/types` from their built
-  `dist`, so a new client method is invisible to the CLI (and its integration
-  tests) until `pnpm --filter @lmnr-ai/types build && pnpm --filter
-  @lmnr-ai/client build`.
+- lmnr-cli imports `@lmnr-ai/client` / `@lmnr-ai/types` /
+  `@lmnr-ai/agent-sessions` from their built `dist`, so a new client method is
+  invisible to the CLI (and its integration tests) until `pnpm --filter
+  @lmnr-ai/types build && pnpm --filter @lmnr-ai/client build`.
+- `@lmnr-ai/agent-sessions` is private and not on npm: keep it a devDependency
+  and in `alwaysBundle` (`tsdown.config.mts`).
 
 ## Guideline Resources
 
@@ -58,3 +60,4 @@ If you are going to build out a new feature, make sure you read that article to 
 - `src/commands/setup/AGENTS.md` - probing an existing project API key
 - `src/commands/signal/AGENTS.md` - trigger / filter / mode flags, repeatable flags, partial updates, backfill
 - `src/commands/skill/AGENTS.md` - skill install core and its two failure policies
+- `src/commands/trajectory/AGENTS.md` - `trajectory push`: which files it takes, related files of a session, batches, what counts as a failure

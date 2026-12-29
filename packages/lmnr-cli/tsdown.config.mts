@@ -7,6 +7,10 @@ export default defineConfig({
   sourcemap: true,
   clean: true,
   deps: {
-    alwaysBundle: ["@lmnr-ai/types", "@lmnr-ai/client"],
+    alwaysBundle: [
+      "@lmnr-ai/types",
+      "@lmnr-ai/client",
+      "@lmnr-ai/agent-sessions",
+    ],
   },
 });

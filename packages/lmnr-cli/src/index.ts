@@ -70,6 +70,8 @@ import { handleSqlQuery } from "./commands/sql";
 import { handleSqlSchema } from "./commands/sql/schema";
 import { handleStatus } from "./commands/status";
 import { handleTraceTagAdd } from "./commands/trace";
+import { handleTrajectoryPush } from "./commands/trajectory";
+import { FORMATS } from "./commands/trajectory/sources";
 import { pc } from "./utils/colors";
 import { loadLocalEnv } from "./utils/env-file";
 import { withTrackingOptions } from "./utils/track-command";
@@ -327,6 +329,73 @@ Examples:
     )
     .argument("<tags...>", "Tags to add to the trace")
     .action(withProjectClient(handleTraceTagAdd));
+
+  const trajectoryCmd = program
+    .command("trajectory")
+    .description("Store agent trajectories as traces")
+    .option(
+      "--project-id <id>",
+      "Target project id. Defaults to the linked .lmnr/project.json. " +
+        "Run `lmnr-cli login` first.",
+    )
+    .option(
+      "--base-url <url>",
+      "Base URL for the Laminar API. Defaults to https://api.lmnr.ai or LMNR_BASE_URL env variable",
+    )
+    .option(
+      "--port <port>",
+      "Port for the Laminar API. Defaults to 443",
+      (val) => parseInt(val, 10),
+    )
+    .option("--json", "Output structured JSON to stdout");
+
+  trajectoryCmd
+    .command("push")
+    .description(
+      "Push ATIF files, or the sessions of Claude Code and Codex, to Laminar",
+    )
+    .argument("[paths...]", "Files, or directories to search")
+    .addOption(
+      new Option(
+        "--from <format>",
+        "Only push this format. Without a path, push that agent's sessions",
+      ).choices(FORMATS),
+    )
+    .option(
+      "--since <age>",
+      "Without a path: sessions active since then (12h, 7d, 2w or a date). " +
+        "Defaults to 7d",
+    )
+    .option("--dry-run", "Show what would be pushed, without sending anything")
+    .option("-y, --yes", "Don't ask before pushing an agent's sessions")
+    .action(withLocalOpts(handleTrajectoryPush))
+    .addHelpText(
+      "after",
+      `
+Each file's format is told from its content. A session of Claude Code or Codex
+becomes a trace per turn, all in one Laminar session, with its subagents in the
+turn that started them. An ATIF file becomes a trace per trajectory.
+
+Pushing again is safe: only new traces are added. Stored ones never change, so
+the turn an agent is still on is left out until it ends.
+
+Files are converted on this machine. System prompts are not sent; prompts, tool
+calls and their results are.
+
+Without a path, --from claude-code reads ~/.claude/projects (or
+CLAUDE_CONFIG_DIR) and --from codex reads ~/.codex/sessions (or CODEX_HOME),
+and asks before it pushes.
+
+Exits with 27 when a trace was not stored, and 28 when there is nothing it can
+read or it can't ask.
+
+Examples:
+  $ lmnr-cli trajectory push ./trajectories
+  $ lmnr-cli trajectory push trajectory.json --json
+  $ lmnr-cli trajectory push --from claude-code --dry-run
+  $ lmnr-cli trajectory push --from codex --since 30d --yes
+`,
+    );
 
   const signalCmd = program
     .command("signal")
@@ -1670,6 +1739,7 @@ Examples:
   lmnr-cli status                                          # Show user, project, and debug session
   lmnr-cli sql query "SELECT * FROM spans LIMIT 10" --json # Query spans
   lmnr-cli sql schema                                      # Show available tables
+  lmnr-cli trajectory push --from claude-code              # Push Claude Code sessions as traces
   lmnr-cli eval run --remote                               # Run Harbor evals in Laminar sandboxes
   lmnr-cli eval dataset pull                               # Pull eval dataset tasks pinned in dataset.toml
   lmnr-cli debug session new                               # Mint a fresh debug session
