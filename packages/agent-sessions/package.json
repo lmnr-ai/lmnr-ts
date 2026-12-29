@@ -1,0 +1,40 @@
+{
+  "name": "@lmnr-ai/agent-sessions",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Converts coding agent session files to Laminar's ATIF",
+  "main": "dist/index.cjs",
+  "module": "dist/index.mjs",
+  "exports": {
+    ".": {
+      "types": {
+        "require": "./dist/index.d.cts",
+        "import": "./dist/index.d.mts"
+      },
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.cjs"
+    },
+    "./node": {
+      "types": {
+        "require": "./dist/node.d.cts",
+        "import": "./dist/node.d.mts"
+      },
+      "import": "./dist/node.mjs",
+      "require": "./dist/node.cjs"
+    }
+  },
+  "types": "dist/index.d.cts",
+  "scripts": {
+    "prepare": "tsdown",
+    "build": "tsdown",
+    "test": "vitest run"
+  },
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@lmnr-ai/types": "workspace:*"
+  },
+  "devDependencies": {
+    "ajv": "^8.20.0",
+    "vitest": "^5.0.3"
+  }
+}

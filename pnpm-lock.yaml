@@ -27,6 +27,19 @@ importers:
         specifier: ^6.0.3
         version: 6.0.3
 
+  packages/agent-sessions:
+    dependencies:
+      '@lmnr-ai/types':
+        specifier: workspace:*
+        version: link:../types
+    devDependencies:
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
+      vitest:
+        specifier: ^5.0.3
+        version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(vite@8.3.6(@types/node@24.19.2)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+
   packages/client:
     dependencies:
       dotenv:
@@ -353,6 +366,9 @@ importers:
         specifier: ^2.9.1
         version: 2.9.1
     devDependencies:
+      '@lmnr-ai/agent-sessions':
+        specifier: workspace:*
+        version: link:../agent-sessions
       '@lmnr-ai/client':
         specifier: workspace:*
         version: link:../client

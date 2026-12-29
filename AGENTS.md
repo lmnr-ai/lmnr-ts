@@ -12,6 +12,7 @@ Laminar TypeScript SDK — a pnpm monorepo publishing `@lmnr-ai/lmnr`, `@lmnr-ai
 - `packages/client` — typed HTTP client for the Laminar API (`@lmnr-ai/client`).
 - `packages/types` — shared type defs.
 - `packages/lmnr-cli` — `lmnr` CLI.
+- `packages/agent-sessions` — coding agents' session files to ATIF (`@lmnr-ai/agent-sessions`). Private: never published, bundled into `lmnr-cli`.
 
 ## Development Commands
 

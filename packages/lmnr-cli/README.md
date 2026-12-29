@@ -152,6 +152,18 @@ tied to a trace or evaluation), so it works the same for agent runs and evals
 with the session's traces and evaluations. See the Laminar debugger docs:
 https://laminar.sh/docs/platform/debugger
 
+### `trajectory push` - Agent trajectories and coding agent sessions
+
+Store [ATIF](https://docs.harborframework.com/agents/atif) files, or the sessions Claude Code and Codex keep on your machine, as traces.
+
+```bash
+lmnr-cli trajectory push ./trajectories                   # Files, or directories to search
+lmnr-cli trajectory push --from claude-code --dry-run     # What the last 7 days hold
+lmnr-cli trajectory push --from codex --since 30d         # Asks before it pushes
+```
+
+A coding agent's session becomes a trace per turn, all in one Laminar session. An ATIF file becomes a trace per trajectory. Pushing again only adds new traces. Prompts, system prompts, tool calls and their results are sent. Claude Code's system prompt also describes your machine and memory folder.
+
 ### `eval run` - Harbor evals
 
 Run the [Harbor](https://harborframework.com) datasets in an evals folder
