@@ -381,6 +381,51 @@ void describe("LangSmith bridge translation", () => {
     );
   });
 
+  void it("extracts OpenAI Responses API usage details without double-counting cached tokens", () => {
+    assert.deepStrictEqual(
+      usageAttributes(
+        {
+          usage: {
+            input_tokens: 100,
+            output_tokens: 40,
+            total_tokens: 140,
+            input_tokens_details: { cached_tokens: 60 },
+            output_tokens_details: { reasoning_tokens: 15 },
+          },
+        },
+        {},
+      ),
+      {
+        "gen_ai.usage.input_tokens": 100,
+        "gen_ai.usage.output_tokens": 40,
+        "llm.usage.total_tokens": 140,
+        "gen_ai.usage.cache_read.input_tokens": 60,
+        "gen_ai.usage.reasoning.output_tokens": 15,
+      },
+    );
+    // Anthropic usage still adds cache tokens to input_tokens
+    assert.deepStrictEqual(
+      usageAttributes(
+        {
+          usage: {
+            input_tokens: 20,
+            output_tokens: 10,
+            cache_read_input_tokens: 80,
+            cache_creation_input_tokens: 5,
+          },
+        },
+        {},
+      ),
+      {
+        "gen_ai.usage.input_tokens": 105,
+        "gen_ai.usage.output_tokens": 10,
+        "llm.usage.total_tokens": 115,
+        "gen_ai.usage.cache_read.input_tokens": 80,
+        "gen_ai.usage.cache_write.input_tokens": 5,
+      },
+    );
+  });
+
   void it("drops LangChain prompt and parser payloads but small keys", () => {
     for (const runType of ["prompt", "parser", "chain"]) {
       assert.deepStrictEqual(
