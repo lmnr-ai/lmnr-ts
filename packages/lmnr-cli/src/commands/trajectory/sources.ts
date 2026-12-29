@@ -215,9 +215,13 @@ const codexInfo = (path: string): CodexRolloutInfo | undefined => {
   }
 };
 
+const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
+
 /** `rollout-<time>-<rollout id>.jsonl` */
-const rolloutIdOf = (path: string): string | undefined =>
-  basename(path).match(/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\./)?.[1];
+const rolloutIdOf = (path: string): string | undefined => {
+  const ids = basename(path).match(UUID) ?? [];
+  return ids[ids.length - 1];
+};
 
 interface IndexedRollout {
   path: string;
@@ -262,8 +266,12 @@ export class CodexRollouts {
    */
   private checkReadable(path: string, rollouts: CodexRollout[]): void {
     for (const [other, error] of this.unreadable) {
-      const id = rolloutIdOf(other);
-      if (other !== path && id && rollouts.some((r) => r.text.includes(id))) {
+      // A reverted thread's file has the thread's id and its own.
+      const ids = basename(other).match(UUID) ?? [];
+      if (
+        other !== path &&
+        ids.some((id) => rollouts.some(({ text }) => text.includes(id)))
+      ) {
         throw new Error(
           `It refers to ${other}, which can't be read: ${errorMessage(error)}`,
         );
