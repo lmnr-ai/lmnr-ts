@@ -44,6 +44,8 @@ describe("signal update CLI integration — with mock server", () => {
   let mockServer: http.Server;
   let mockPort: number;
   let requests: Captured[] = [];
+  /** Acts like a server from before run modes: ignores and never returns one. */
+  let olderServer = false;
 
   const signal = (name: string) => ({
     id: SIGNAL_ID,
@@ -121,8 +123,15 @@ describe("signal update CLI integration — with mock server", () => {
           res.writeHead(200);
           res.end(JSON.stringify(signal("Refund requests")));
         } else if (req.method === "POST" && req.url === "/v1/cli/signals") {
+          const { runMode, ...rest } = JSON.parse(body);
           res.writeHead(201);
-          res.end(JSON.stringify(signal("Refund requests")));
+          res.end(
+            JSON.stringify({
+              ...signal("Refund requests"),
+              ...rest,
+              ...(olderServer ? {} : { runMode }),
+            }),
+          );
         } else if (
           req.method === "PATCH" &&
           req.url === `/v1/cli/signals/${SIGNAL_ID}`
@@ -169,6 +178,7 @@ describe("signal update CLI integration — with mock server", () => {
 
   beforeEach(() => {
     requests = [];
+    olderServer = false;
   });
 
   afterAll(async () => {
@@ -230,48 +240,115 @@ describe("signal update CLI integration — with mock server", () => {
 
     expect(exitCode).toBe(0);
     expect(stderr).toContain("Refund");
-    expect(stderr).not.toMatch(/mode/i);
+    expect(stderr).toContain("llm");
   });
 
-  it("create warns about --mode on stderr and doesn't send it", async () => {
+  const createArgs = (...extra: string[]) => [
+    "signal",
+    "create",
+    "Refund requests",
+    "--prompt",
+    "Detect refund asks",
+    "--schema",
+    '{"fields":{"refund":{"type":"boolean"}}}',
+    ...extra,
+  ];
+
+  it("create sends the run mode and warns when nothing is explained", async () => {
     const { stdout, stderr, exitCode } = await runCli(
-      [
-        "signal",
-        "create",
-        "Refund requests",
-        "--prompt",
-        "Detect refund asks",
-        "--schema",
-        '{"fields":{"reason":{"type":"string"}}}',
-        "--mode",
-        "realtime",
-      ],
+      createArgs("--run-mode", "optimized"),
       { logLevel: "info" },
     );
 
     expect(exitCode).toBe(0);
-    expect(JSON.parse(stdout.trim()).id).toBe(SIGNAL_ID);
-    expect(stderr).toContain("`--mode` is deprecated and ignored");
+    expect(JSON.parse(stdout.trim()).runMode).toBe("optimized");
+    expect(stderr).toContain('No answer is marked "explain"');
     const post = requests.find((r) => r.method === "POST");
     expect(JSON.parse(post?.body ?? "{}")).toEqual({
       name: "Refund requests",
       prompt: "Detect refund asks",
-      fields: { reason: { type: "string" } },
+      fields: { refund: { type: "boolean" } },
+      runMode: "optimized",
     });
   });
 
-  it("update with only --mode succeeds without changing the signal", async () => {
-    const { stdout, exitCode } = await runCli([
+  it("create without a run mode, or with decision, sends nothing", async () => {
+    const missing = await runCli(createArgs());
+    expect(missing.exitCode).not.toBe(0);
+    expect(JSON.parse(missing.stdout.trim()).error).toContain(
+      "--run-mode is required",
+    );
+    const decision = await runCli(createArgs("--run-mode", "decision"));
+    expect(JSON.parse(decision.stdout.trim()).error).toContain('"optimized"');
+    expect(requests).toHaveLength(0);
+  });
+
+  it("create fails when the server ignores the run mode", async () => {
+    olderServer = true;
+    const optimized = await runCli(createArgs("--run-mode", "optimized"));
+    expect(optimized.exitCode).not.toBe(0);
+    expect(JSON.parse(optimized.stdout.trim()).error).toContain(SIGNAL_ID);
+
+    const llm = await runCli(createArgs("--run-mode", "llm"));
+    expect(llm.exitCode).toBe(0);
+  });
+
+  it("create --from takes the named signal of a file", async () => {
+    const file = path.join(credsDir, "signals.yaml");
+    writeFileSync(
+      file,
+      `- name: frustrated
+  prompt: Was the user frustrated?
+  mode: optimized
+  fields:
+    frustrated: { type: boolean, options: [{ value: true, explain: true }] }
+- { name: label, prompt: Which?, mode: decision, fields: { a: { type: boolean } } }
+`,
+    );
+    const { stderr, exitCode } = await runCli(
+      ["signal", "create", "frustrated", "--from", file, "--sample-rate", "10"],
+      { logLevel: "info" },
+    );
+    expect(exitCode).toBe(0);
+    expect(stderr).not.toContain("explain");
+    const post = requests.find((r) => r.method === "POST");
+    expect(JSON.parse(post?.body ?? "{}")).toEqual({
+      name: "frustrated",
+      prompt: "Was the user frustrated?",
+      fields: {
+        frustrated: {
+          type: "boolean",
+          options: [{ value: true, explain: true }],
+        },
+      },
+      runMode: "optimized",
+      sampleRate: 10,
+    });
+
+    requests = [];
+    for (const [args, error] of [
+      [["label", "--from", file], '"optimized"'],
+      [["--from", file], "Pass the name of one"],
+      [["frustrated", "--from", file, "--prompt", "x"], "--prompt cannot be"],
+    ] as Array<[string[], string]>) {
+      const refused = await runCli(["signal", "create", ...args]);
+      expect(refused.exitCode).not.toBe(0);
+      expect(JSON.parse(refused.stdout.trim()).error).toContain(error);
+    }
+    expect(requests).toHaveLength(0);
+  });
+
+  it("update sends only the run mode", async () => {
+    const { exitCode } = await runCli([
       "signal",
       "update",
       SIGNAL_ID,
-      "--mode",
-      "batch",
+      "--run-mode",
+      "llm",
     ]);
-
     expect(exitCode).toBe(0);
-    expect(JSON.parse(stdout.trim()).id).toBe(SIGNAL_ID);
-    expect(requests.map((r) => r.method)).toEqual(["GET"]);
+    const patch = requests.find((r) => r.method === "PATCH");
+    expect(JSON.parse(patch?.body ?? "{}")).toEqual({ runMode: "llm" });
   });
 
   it("backfill resolves the name and posts the positional ids", async () => {

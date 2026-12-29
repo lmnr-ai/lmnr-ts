@@ -226,5 +226,8 @@ export {
 } from "./resources/rollout-sessions";
 export type {
   CreateSignalOptions,
+  InlineSignal,
+  InlineSignalField,
+  InlineSignalMode,
   UpdateSignalOptions,
 } from "./resources/signals";
