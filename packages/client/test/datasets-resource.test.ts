@@ -30,7 +30,7 @@ void describe("DatasetsResource CRUD", () => {
       string,
       RequestInit,
     ];
-    assert.strictEqual(url, "https://api.test.com/v1/cli/datasets");
+    assert.strictEqual(url, "https://api.test.com/v1/datasets");
     assert.strictEqual(options.method, "POST");
     assert.deepStrictEqual(JSON.parse(options.body as string), {
       name: "examples",
@@ -49,10 +49,7 @@ void describe("DatasetsResource CRUD", () => {
       string,
       RequestInit,
     ];
-    assert.strictEqual(
-      url,
-      `https://api.test.com/v1/cli/datasets/${datasetId}`,
-    );
+    assert.strictEqual(url, `https://api.test.com/v1/datasets/${datasetId}`);
     assert.strictEqual(options.method, "GET");
   });
 
@@ -68,10 +65,7 @@ void describe("DatasetsResource CRUD", () => {
       string,
       RequestInit,
     ];
-    assert.strictEqual(
-      url,
-      `https://api.test.com/v1/cli/datasets/${datasetId}`,
-    );
+    assert.strictEqual(url, `https://api.test.com/v1/datasets/${datasetId}`);
     assert.strictEqual(options.method, "PATCH");
     assert.deepStrictEqual(JSON.parse(options.body as string), {
       name: "renamed",
@@ -90,10 +84,7 @@ void describe("DatasetsResource CRUD", () => {
       string,
       RequestInit,
     ];
-    assert.strictEqual(
-      url,
-      `https://api.test.com/v1/cli/datasets/${datasetId}`,
-    );
+    assert.strictEqual(url, `https://api.test.com/v1/datasets/${datasetId}`);
     assert.strictEqual(options.method, "DELETE");
   });
 

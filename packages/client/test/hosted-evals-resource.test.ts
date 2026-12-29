@@ -25,10 +25,7 @@ void describe("HostedEvalsResource", () => {
 
     assert.deepStrictEqual(result, { uploadId: "up-1" });
     const [url, init] = mockFetch.mock.calls[0].arguments as any;
-    assert.strictEqual(
-      url,
-      "https://api.test.com:443/v1/cli/hosted-evals/uploads",
-    );
+    assert.strictEqual(url, "https://api.test.com:443/v1/hosted-evals/uploads");
     assert.strictEqual(init.method, "POST");
     assert.strictEqual(init.body, archive);
     assert.strictEqual(init.headers["Content-Type"], "application/gzip");
@@ -159,7 +156,7 @@ void describe("HostedEvalsResource", () => {
     const calls = mockFetch.mock.calls.map((c) => c.arguments as any);
     assert.strictEqual(
       calls[0][0],
-      "https://api.test.com:443/v1/cli/hosted-evals/images/layers/missing",
+      "https://api.test.com:443/v1/hosted-evals/images/layers/missing",
     );
     assert.deepStrictEqual(JSON.parse(calls[0][1].body), {
       diffIds: ["sha256:aa", "sha256:dd"],

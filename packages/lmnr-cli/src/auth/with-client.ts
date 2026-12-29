@@ -135,7 +135,7 @@ export const withLocalOpts =
 
 /**
  * Wrap a project-scoped command handler. Resolves a user-token
- * {@link LaminarClient} (routes to `/v1/cli/*` with the resolved project),
+ * {@link LaminarClient} (carries the resolved project),
  * threads positionals + options, and owns the error envelope.
  *
  * @example

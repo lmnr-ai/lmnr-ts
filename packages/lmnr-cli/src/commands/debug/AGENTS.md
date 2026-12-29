@@ -5,9 +5,8 @@
   backend. Ordering is deliberate: the local file is written FIRST (so the minted
   session is usable for `LMNR_DEBUG=1` continuation even if the network/endpoint
   is unavailable), THEN `client.rolloutSessions.register({ sessionId })` runs —
-  this routes to `POST /v1/cli/rollouts/{id}` because the CLI client is
-  userToken-auth. A register failure WARNS but does NOT fail the command (exit 0);
-  the file is already written. Once the project id is known, the file is rewritten
+  `POST /v1/rollouts/{id}`. A register failure WARNS but does NOT fail the
+  command (exit 0); the file is already written. Once the project id is known, the file is rewritten
   with the full `debugger_url`. The next `LMNR_DEBUG=1 <run>` in the directory
   reads the file and rejoins this session silently (no browser) — "new session" is
   owned by this command; the SDK only mints when no file exists.
@@ -25,7 +24,7 @@
 - **Notes are session `text` blocks, not trace/eval metadata.**
   `debug session add-note` posts a standalone `text` block to the session via
   `client.rolloutSessions.addBlock({ sessionId, type: "text", content: { text } })`
-  (`POST /v1/cli/rollouts/{sessionId}/blocks`), keyed only by session id — there
+  (`POST /v1/rollouts/{sessionId}/blocks`), keyed only by session id — there
   is no `trace append-note` / `eval note` any more. `rollout.session_id` still
   links traces (LMNR_DEBUG runs) and evals (`withSessionMetadata` in the SDK) to
   the session so the backend writes `trace` / `evaluation` blocks at ingest;

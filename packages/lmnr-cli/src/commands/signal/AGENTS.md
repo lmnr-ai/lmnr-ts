@@ -60,7 +60,7 @@
   server's env LLM on update; do not invent one. Responses echo `llmProfileId`
   - `llmProfileName` (display only) + `model`.
 - **`signal backfill <signal> <trace-ids...>`** posts the positional ids to
-  `/v1/cli/signals/{id}/backfill` (one realtime job; `--json` prints the
+  `/v1/signals/{id}/backfill` (one realtime job; `--json` prints the
   server's `{jobId, signalId, totalTraces}`). UUID validation, dedupe and the
   10k cap are the server's (`signals/private/backfill.rs` in lmnr-private);
   any malformed id fails the request. No `--file`/stdin input yet, by design.

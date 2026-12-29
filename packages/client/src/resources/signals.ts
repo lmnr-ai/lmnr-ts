@@ -64,7 +64,7 @@ export interface UpdateSignalOptions {
 }
 
 /**
- * Signals CRUD over the CLI user-token surface (`/v1/cli/signals`). Errors come
+ * Signals CRUD (`/v1/signals`). Errors come
  * back as `{error}` with user-facing text (e.g. "A signal named X already
  * exists in this project"), raised verbatim by `handleErrorMessage`.
  */

@@ -54,8 +54,7 @@ export interface ResolvedAuth {
   baseUrl?: string;
   port?: number;
   /**
-   * The resolved target project id. Signals the client to route to `/v1/cli/*`
-   * with an `x-lmnr-project-id` header.
+   * The resolved target project id, sent in the `x-lmnr-project-id` header.
    */
   projectId: string;
 }

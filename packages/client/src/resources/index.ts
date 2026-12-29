@@ -1,12 +1,11 @@
 /**
  * Unified auth for every resource. A discriminated union so a single object
- * drives both the URL prefix and the request headers:
+ * drives the request headers. Both types call the same `/v1/*` routes:
  *
- *  - `apiKey`    → project API key (SDK / app surfaces). Routes to `/v1/*`,
- *    Bearer is the project key, no `x-lmnr-project-id` header.
- *  - `userToken` → BetterAuth user access JWT (the CLI user-token surface).
- *    Routes to `/v1/cli/*`, Bearer is the JWT, carries the target project in
- *    the `x-lmnr-project-id` header.
+ *  - `apiKey`    → project API key (SDK / app surfaces). Bearer is the project
+ *    key, no `x-lmnr-project-id` header.
+ *  - `userToken` → BetterAuth user access JWT (the CLI). Bearer is the JWT,
+ *    carries the target project in the `x-lmnr-project-id` header.
  */
 export type LaminarAuth =
   | { type: "apiKey"; key: string }
@@ -44,9 +43,9 @@ class BaseResource {
     this.credential = auth.type === "apiKey" ? auth.key : auth.token;
   }
 
-  /** API path prefix: `/v1/cli` for CLI user-token auth, `/v1` otherwise. */
+  /** API path prefix, the same for project API keys and user tokens. */
   protected get apiPrefix(): string {
-    return this.auth.type === "userToken" ? "/v1/cli" : "/v1";
+    return "/v1";
   }
 
   protected headers() {
