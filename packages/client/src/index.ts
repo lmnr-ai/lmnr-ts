@@ -229,5 +229,10 @@ export type {
   InlineSignal,
   InlineSignalField,
   InlineSignalMode,
+  RunSignalsOptions,
+  SignalRunEvidence,
+  SignalRunLine,
+  SignalRunTrajectory,
+  SignalRunUsage,
   UpdateSignalOptions,
 } from "./resources/signals";

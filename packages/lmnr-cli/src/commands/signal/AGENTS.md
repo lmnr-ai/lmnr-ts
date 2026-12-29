@@ -70,3 +70,11 @@
   server's `{jobId, signalId, totalTraces}`). UUID validation, dedupe and the
   10k cap are the server's (`signals/private/backfill.rs` in lmnr-private);
   any malformed id fails the request. No `--file`/stdin input yet, by design.
+- **`signal run` finds trajectories by content, never by file name.** `readAtif`
+  tells v1 from v2 by the first line, as the ATIF v2 spec asks, and must stay in
+  step with the server, which decides the rest. A folder's other files are skipped
+  and named; the server refuses event streams, so those are skipped with a hint.
+- **A refusal stops `signal run`; any other failure loses one request.** `isRefusal`
+  lists what the next request would hit too. Only a 400 closes the open requests:
+  after a reached limit they were already accepted, and their answers are kept.
+- **`result: null` is an answer:** the LLM found nothing. It isn't a failure.

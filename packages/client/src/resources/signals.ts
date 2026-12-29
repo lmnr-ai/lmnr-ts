@@ -71,6 +71,53 @@ export interface InlineSignal {
   }>;
 }
 
+export interface SignalRunTrajectory {
+  /** Unique in the request, at most 128 characters. */
+  id: string;
+  /** An ATIF v1 document, the records of an ATIF v2 file, or either file's text. */
+  trajectory: unknown;
+}
+
+export interface RunSignalsOptions {
+  signals: InlineSignal[];
+  trajectories: SignalRunTrajectory[];
+  signal?: AbortSignal;
+}
+
+/** A trajectory step that bears on an answer, from the Decision model. */
+export interface SignalRunEvidence {
+  step_id: number;
+  confidence: number;
+}
+
+/** The tokens a run's model calls took. `input_tokens` includes the cached ones. */
+export interface SignalRunUsage {
+  input_tokens: number;
+  cache_read_tokens: number;
+  output_tokens: number;
+}
+
+/** One response line: the answer of one signal on one trajectory, or why there is none. */
+export type SignalRunLine = {
+  id: string;
+  signal: string;
+  run_id: string;
+  usage?: SignalRunUsage;
+} & (
+  | {
+      /** Who answered: the Decision model, the LLM, or the LLM after a decision. */
+      route: "decision" | "llm" | "hybrid";
+      /** `null` when the LLM found nothing. */
+      result: Record<string, unknown> | null;
+      /** What the LLM found, one per distinct issue. */
+      summaries?: string[];
+      severity?: "info" | "warning" | "critical";
+      explanations?: Record<string, string>;
+      evidence?: Record<string, SignalRunEvidence[]>;
+    }
+  | { error: { code: string; message: string } }
+);
+
 /**
  * A partial patch. Every field is optional and an ABSENT field leaves the stored
  * value alone. `sampleRate: null` clears sampling, `filters: []` clears filters.
@@ -227,5 +274,55 @@ export class SignalsResource extends BaseResource {
       await this.handleErrorMessage(response);
     }
     return response.json() as Promise<SignalBackfillResult>;
+  }
+
+  /**
+   * Whether the project could run signals now (`GET /signals/run/check`), at no
+   * cost. Throws the `LaminarApiError` that `run` would, such as a plan without
+   * the Signals API or a reached usage limit.
+   */
+  public async checkRun(): Promise<void> {
+    const response = await fetch(
+      `${this.baseHttpUrl}${this.apiPrefix}/signals/run/check`,
+      { headers: this.headers() },
+    );
+    if (!response.ok) throw await this.apiError(response);
+  }
+
+  /**
+   * Runs every signal on every trajectory (`POST /signals/run`) and yields one line
+   * per trajectory × signal as each run finishes. The request stays open until the
+   * last line; aborting it stops the runs that have not finished.
+   *
+   * A refused request is a `LaminarApiError`. The server checks the whole request
+   * before it runs anything: a 400's `body.details` lists what is wrong.
+   */
+  public async *run(options: RunSignalsOptions): AsyncGenerator<SignalRunLine> {
+    const response = await fetch(
+      `${this.baseHttpUrl}${this.apiPrefix}/signals/run`,
+      {
+        method: "POST",
+        headers: { ...this.headers(), Accept: "application/x-ndjson" },
+        body: JSON.stringify({
+          signals: options.signals,
+          trajectories: options.trajectories,
+        }),
+        signal: options.signal,
+      },
+    );
+    if (!response.ok || !response.body) throw await this.apiError(response);
+    const decoder = new TextDecoder();
+    let buffered = "";
+    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+      buffered += decoder.decode(chunk, { stream: true });
+      let newline = buffered.indexOf("\n");
+      while (newline >= 0) {
+        const line = buffered.slice(0, newline).trim();
+        buffered = buffered.slice(newline + 1);
+        if (line) yield JSON.parse(line) as SignalRunLine;
+        newline = buffered.indexOf("\n");
+      }
+    }
+    if (buffered.trim()) yield JSON.parse(buffered) as SignalRunLine;
   }
 }

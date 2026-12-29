@@ -64,6 +64,7 @@ import {
   handleSignalUpdate,
   handleSignalVersions,
 } from "./commands/signal";
+import { handleSignalRun } from "./commands/signal/run";
 import { collectFlag } from "./commands/signal/validate";
 import { handleSkillAdd, handleSkillUpdate } from "./commands/skill";
 import { handleSqlQuery } from "./commands/sql";
@@ -381,6 +382,88 @@ Two separate things decide when a signal runs:
 Note --span-name (the TRIGGER, matched in the firing batch) and the span_names
 FILTER (matched anywhere in the trace) are different things.
 `;
+
+  signalCmd
+    .command("run")
+    .description(
+      "Run signals on agent trajectories and stream back one result per trajectory and signal",
+    )
+    .argument(
+      "<input>",
+      "An ATIF file, v1 (.json) or v2 (.jsonl, .ndjson), or a folder searched " +
+        "for them (ids are paths, e.g. runs/run-1)",
+    )
+    .requiredOption(
+      "--signals <file>",
+      "YAML or JSON file with the signals to run on every trajectory",
+    )
+    .action(withProjectClient(handleSignalRun))
+    .addHelpText(
+      "after",
+      `
+Signals file (YAML or JSON), a list or {signals: [...]}:
+
+  - name: outcome
+    prompt: Judge whether the agent completed the user's task.
+    mode: optimized           # decision, llm or optimized
+    fields:                   # field name → field
+      passed:
+        type: boolean
+        options: [{ value: false, explain: true }]
+      task_type:
+        type: enum
+        options:
+          - { value: refund, description: The user wants money back. }
+          - { value: lookup, explain: true }
+          - { value: other }
+      format:                 # options score 0, 1, 2 in order
+        type: score
+        options:
+          - { description: Ignores the requested format. }
+          - { description: Follows it in part. }
+          - { description: Follows it fully. }
+  - name: main_error          # string and number fields need mode llm
+    prompt: Identify the most significant error the agent hit, if any.
+    mode: llm
+    fields:
+      category: { type: string }
+
+Modes:
+  decision    Our Decision model, small and fast, answers every signal alone.
+              Boolean, enum and score fields only; no explanations.
+  optimized   As decision, then the LLM runs when an answer is one marked
+              "explain: true", and has the last word. Recommended whenever your
+              fields allow it.
+  llm         The LLM answers. Needed for string and number fields.
+
+Each output line is one run, in the order the runs finish:
+  id, signal, run_id     The trajectory, the signal, and the run's own id.
+  result                 The fields. null when the LLM found nothing.
+  route                  Who answered: decision, llm, or hybrid (the LLM, after
+                         a decision).
+  summaries, severity    What the LLM found, when it found something.
+  explanations           By field, for the answers marked "explain".
+  evidence               By field, the steps behind a decision.
+  usage                  The tokens the run took.
+  error                  In place of result, when the run failed.
+
+The command waits until every run is done (up to 30 minutes per request).
+Ctrl-C stops the runs that have not finished.
+
+Nothing is stored: the trajectories and the results exist only in this
+command's output, and no traces or signal events appear in Laminar. To keep
+them in your project:
+  1. Send the traces to Laminar as usual, with the Laminar SDK in your agent.
+  2. Save the signal, in mode optimized or llm:
+       $ lmnr-cli signal create outcome --from signals.yaml
+  3. Run it over those traces (find their ids with \`lmnr-cli sql query\`):
+       $ lmnr-cli signal backfill outcome <trace-id> <trace-id> ...
+
+Examples:
+  $ lmnr-cli signal run ./trajectories/ --signals signals.yaml > results.jsonl
+  $ lmnr-cli signal run trajectory.json --signals signals.yaml > results.jsonl
+`,
+    );
 
   signalCmd
     .command("list")
