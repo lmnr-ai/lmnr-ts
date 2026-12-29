@@ -58,6 +58,13 @@ export interface SignalFilter {
   [key: string]: unknown;
 }
 
+/**
+ * Which model answers a stored signal. `llm`: the LLM, on every trace.
+ * `optimized`: the Decision model, on every trace, and then the LLM only when
+ * an answer is an option marked `explain`.
+ */
+export type SignalRunMode = "llm" | "optimized";
+
 /** Deprecated: servers no longer have this setting, and ignore it on writes. */
 export type SignalMode = "batch" | "realtime";
 
@@ -74,6 +81,8 @@ export interface Signal {
   createdAt: string;
   trigger: SignalTrigger;
   filters: SignalFilter[];
+  /** Absent on older servers, where the LLM answers every trace. */
+  runMode?: SignalRunMode;
   /** Deprecated: only older servers return it. */
   mode?: SignalMode;
   /** Workspace LLM profile id; `null` = runs on the server's env LLM. */
@@ -97,6 +106,8 @@ export interface SignalDefinition {
   structuredOutputSchema?: Record<string, unknown>;
   trigger: SignalFilter[];
   filters: SignalFilter[];
+  /** Absent on older servers, where the LLM answers every trace. */
+  runMode?: SignalRunMode;
   /** Deprecated: only older servers return it. */
   mode?: SignalMode;
   sampleRate: number | null;

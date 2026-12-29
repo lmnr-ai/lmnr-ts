@@ -5,7 +5,12 @@
  * verbatim by `SignalsResource` (`handleErrorMessage`).
  */
 
-import type { SignalFields, SignalFilter, SignalTrigger } from "@lmnr-ai/types";
+import type {
+  SignalFields,
+  SignalFilter,
+  SignalRunMode,
+  SignalTrigger,
+} from "@lmnr-ai/types";
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -137,6 +142,33 @@ export const parseFilter = (raw: string): SignalFilter => {
     column: parsed.column,
     operator: parsed.operator,
   } as SignalFilter;
+};
+
+export const RUN_MODES = ["llm", "optimized"] as const;
+
+/** `--run-mode`, or the `mode` of a signals file, which can also be `decision`. */
+export const parseRunMode = (
+  raw: string | undefined,
+  what: string,
+): SignalRunMode => {
+  if (raw === undefined) {
+    throw new Error(
+      `${what} is required: "optimized" (recommended when every field is a ` +
+        'boolean, an enum or a score) or "llm"',
+    );
+  }
+  if (raw === "decision") {
+    throw new Error(
+      `${what} "decision" is only for \`signal run\`. A stored signal can be ` +
+        '"optimized", which adds the LLM for answers marked "explain"',
+    );
+  }
+  if (!(RUN_MODES as readonly string[]).includes(raw)) {
+    throw new Error(
+      `${what} must be one of ${RUN_MODES.join(", ")} (got "${raw}")`,
+    );
+  }
+  return raw as SignalRunMode;
 };
 
 /** The 1-95 range is enforced server-side. */

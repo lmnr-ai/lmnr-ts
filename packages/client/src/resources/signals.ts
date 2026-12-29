@@ -1,9 +1,11 @@
 import {
   type Signal,
   type SignalBackfillResult,
+  type SignalField,
   type SignalFields,
   type SignalFilter,
   type SignalMode,
+  type SignalRunMode,
   type SignalTrigger,
   type SignalVersion,
 } from "@lmnr-ai/types";
@@ -27,6 +29,8 @@ export interface CreateSignalOptions {
   trigger?: SignalTrigger;
   /** Omit for the default (>1000 tokens); `[]` runs on every firing trace. */
   filters?: SignalFilter[];
+  /** Omit for `llm`. Older servers ignore it. */
+  runMode?: SignalRunMode;
   /** Deprecated: servers ignore it. */
   mode?: SignalMode;
   /**
@@ -37,6 +41,34 @@ export interface CreateSignalOptions {
   llmProfileId?: string;
   /** One of the profile's models. Required together with `llmProfileId`. */
   model?: string;
+}
+
+/** Which model answers a signal in a `run` request. */
+export type InlineSignalMode = "decision" | "llm" | "optimized";
+
+/** One field of an inline signal's answer: the same shape as a stored signal's. */
+export type InlineSignalField = SignalField;
+
+/**
+ * A signal defined inline, as in a signals file. `llm` and `optimized` are a
+ * stored signal's run modes. `decision` is the Decision model alone: boolean,
+ * enum and score fields, and no explanations.
+ */
+export interface InlineSignal {
+  name: string;
+  prompt: string;
+  mode: InlineSignalMode;
+  /** Field name → field, like a stored signal's `fields`. */
+  fields: Record<string, InlineSignalField>;
+  /** Reviewers' feedback on earlier results, oldest first. */
+  notes?: Array<{
+    content: string;
+    source_event?: {
+      summaries?: string[];
+      severity?: "info" | "warning" | "critical";
+      payload?: unknown;
+    };
+  }>;
 }
 
 /**
@@ -57,6 +89,8 @@ export interface UpdateSignalOptions {
   disabled?: boolean;
   trigger?: SignalTrigger;
   filters?: SignalFilter[];
+  /** Older servers ignore it. */
+  runMode?: SignalRunMode;
   /** Deprecated: servers ignore it. */
   mode?: SignalMode;
   llmProfileId?: string;

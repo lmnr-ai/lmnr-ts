@@ -12,6 +12,7 @@ export type LlmProfileProvider =
   | "azure_chat_completions"
   | "azure_responses"
   | "azure_anthropic"
+  | "laminar_cloud"
   | "custom";
 
 /**
@@ -34,7 +35,7 @@ export interface LlmProfileConfig {
   region?: string;
   /** Azure: exactly one of `resourceId` / `baseUrl`. */
   resourceId?: string;
-  /** Azure (alternative to `resourceId`) or `custom` (required). */
+  /** Azure (alternative to `resourceId`), `custom` (required), or `laminar_cloud`. */
   baseUrl?: string;
   /** Azure. */
   apiVersion?: string;

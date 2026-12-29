@@ -26,6 +26,8 @@
   so the patch omits them — do not send `{}` there.
 - Secrets are write-only: reads return `first3***last3` masks plus custom
   header names (`LlmProfileSecretMasks`), which `printProfile` shows as-is.
+- `laminar_cloud` profiles take only `--api-key` (and `--provider-base-url`); the
+  server fills in the endpoint and the model.
 - Self-hosted only: on Laminar Cloud the server 404s every route with
   `{error: "LLM profiles are not available on this deployment"}` (same envelope
   the signals routes use). `LlmProfilesResource` unwraps it with

@@ -24,11 +24,17 @@
   `--filter` deliberately does not validate the column, so a bad one reaches the
   server and its 400 names the supported ones (shown verbatim via
   `handleErrorMessage`).
-- **`--mode batch|realtime` is deprecated**: hidden from help, warned about on
-  stderr and never sent. Servers dropped the setting and no longer return `mode`,
-  so don't read `signal.mode`: a missing table cell crashes `renderTable` when the
-  table is wider than the terminal. An `update` with only `--mode` prints the
-  signal unchanged and exits 0, so older scripts don't fail.
+- **`--run-mode` maps to `runMode`, and a signals file's `mode` to the same.**
+  Never call it `mode` on a stored signal: servers ignore that key, which once
+  meant `batch` / `realtime`. A file's `mode` can also be `decision`, which only
+  `signal run` takes. `create` requires a mode so that nobody gets the LLM by
+  accident; the server defaults a missing one to `llm`. Which fields fit a mode
+  is the server's rule.
+- **Servers from before run modes ignore the key and return none.**
+  `checkRunModeSaved` turns that into an error after the save, since an
+  `optimized` signal would silently run on the LLM.
+- `create --from <file>` picks one signal by name, or the file's only one, and
+  never renames it. The flags it replaces are refused, not merged.
 - **`--schema` takes `{"fields": {...}}`, or a JSON Schema (`{"properties": ...}`)
   for older scripts and servers.** `fields` goes through as is; the server owns
   its rules. Servers older than `fields` return only a JSON Schema
