@@ -321,6 +321,22 @@ describe("trajectory push of an agent's sessions", () => {
     },
   );
 
+  it("does not push an older file of a subagent it can't read", async () => {
+    const day = "codex/sessions/2026/12/29/rollout-2026-12-29T10-00-00";
+    const parent = write(`${day}-${PARENT}.jsonl`, codexSession(PARENT));
+    write(
+      `${day}-${CHILD}.jsonl`,
+      codexSession(CHILD, { parent_thread_id: PARENT }),
+    );
+    // A reverted thread goes on in a file with an id of its own.
+    const revert = CHILD.replace("01a2", "ffff");
+    const broken = write(`${day}-${CHILD}-${revert}.jsonl.zst`, "broken");
+    const { trajectories } = await push([parent]);
+    expect(trajectories).toMatchObject([{ path: parent, status: "failed" }]);
+    expect(trajectories[0].error).toContain(broken);
+    expect(upload).not.toHaveBeenCalled();
+  });
+
   it("minds an unreadable file of its own thread only as its history", async () => {
     const day = "codex/sessions/2026/12/29/rollout-2026-12-29T10-00-00";
     const revert = CHILD.replace("01a2", "ffff");
