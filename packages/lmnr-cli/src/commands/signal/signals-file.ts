@@ -29,7 +29,14 @@ export const loadSignals = async (path: string): Promise<InlineSignal[]> => {
   if (list.some((signal) => typeof signal !== "object" || signal === null)) {
     throw new Error(`${path}: each signal must be an object`);
   }
-  return list as InlineSignal[];
+  const signals = list as InlineSignal[];
+  // YAML reads an unquoted 42 or true as a number or a boolean.
+  if (signals.some((signal) => typeof signal.name !== "string")) {
+    throw new Error(
+      `${path}: each signal needs a text "name"; put one like 42 or true in quotes`,
+    );
+  }
+  return signals;
 };
 
 /** The file's signal called `name`, or its only one when no name is given. */
