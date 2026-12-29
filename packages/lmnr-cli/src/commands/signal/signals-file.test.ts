@@ -36,6 +36,10 @@ void describe("loadSignals", () => {
     await expect(loadSignals(join(dir, "names.yaml"))).rejects.toThrow(
       "must be an object",
     );
+    await writeFile(join(dir, "number.yaml"), "- { name: 42, prompt: p }\n");
+    await expect(loadSignals(join(dir, "number.yaml"))).rejects.toThrow(
+      "in quotes",
+    );
   });
 });
 

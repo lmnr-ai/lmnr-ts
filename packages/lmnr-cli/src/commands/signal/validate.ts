@@ -144,7 +144,7 @@ export const parseFilter = (raw: string): SignalFilter => {
   } as SignalFilter;
 };
 
-export const RUN_MODES = ["llm", "optimized"] as const;
+const RUN_MODES = ["llm", "optimized"] as const;
 
 /** `--run-mode`, or the `mode` of a signals file, which can also be `decision`. */
 export const parseRunMode = (
