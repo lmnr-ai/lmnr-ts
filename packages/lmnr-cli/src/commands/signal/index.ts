@@ -1,7 +1,13 @@
-import type { LaminarClient } from "@lmnr-ai/client";
+import type {
+  CreateSignalOptions,
+  LaminarClient,
+  UpdateSignalOptions,
+} from "@lmnr-ai/client";
 import type {
   Signal,
+  SignalFields,
   SignalFilter,
+  SignalRunMode,
   SignalTrigger,
   SignalVersion,
 } from "@lmnr-ai/types";
@@ -10,11 +16,12 @@ import type { GlobalOpts } from "../../auth/with-client";
 import { initializeLogger } from "../../utils/logger";
 import { outputJson } from "../../utils/output";
 import { renderTable } from "../../utils/table";
+import { loadSignals, pickSignal } from "./signals-file";
 import {
   parseFilter,
-  parseMode,
+  parseRunMode,
   parseSampleRate,
-  parseStructuredOutput,
+  parseSchema,
   parseTrigger,
   validateName,
   validatePrompt,
@@ -23,12 +30,14 @@ import {
 const logger = initializeLogger();
 
 type SignalCreateOpts = GlobalOpts & {
-  schema: string;
-  prompt: string;
+  schema?: string;
+  prompt?: string;
+  /** A signals file, in place of --prompt, --schema and --run-mode. */
+  from?: string;
   trigger?: string;
   spanName?: string[];
   filter?: string[];
-  mode?: string;
+  runMode?: string;
   sampleRate?: string;
   disabled?: boolean;
   /** Workspace LLM profile id; self-hosted only, pass with --model. */
@@ -46,7 +55,7 @@ type SignalUpdateOpts = GlobalOpts & {
   filter?: string[];
   /** commander's `--no-filters` sets this false; clears all filters. */
   filters?: boolean;
-  mode?: string;
+  runMode?: string;
   sampleRate?: string;
   /** `--no-sampling` clears the stored rate. */
   sampling?: boolean;
@@ -68,16 +77,42 @@ export const describeFilters = (filters: SignalFilter[]): string =>
     ? "none"
     : filters.map((f) => JSON.stringify(f)).join(" AND ");
 
+/**
+ * Field names, each with the answers it explains: `frustrated (explains true), sev`.
+ * Servers older than `fields` return only `legacySchema`, a JSON Schema.
+ */
+export const describeFields = (
+  fields: SignalFields | undefined,
+  legacySchema?: Record<string, unknown>,
+): string =>
+  Object.entries(
+    fields ?? (legacySchema?.properties as SignalFields | undefined) ?? {},
+  )
+    .map(([name, field]) => {
+      const options: Array<{ value?: unknown; explain?: boolean }> =
+        "options" in field && field.options ? field.options : [];
+      const explained = options
+        .map((o, i) => ({ ...o, label: o.value ?? i }))
+        .filter((o) => o.explain)
+        .map((o) => String(o.label));
+      return explained.length
+        ? `${name} (explains ${explained.join(", ")})`
+        : name;
+    })
+    .join(", ");
+
+/** Older servers return no run mode: there the LLM answers every trace. */
+const describeRunMode = (of: { runMode?: SignalRunMode } | undefined): string =>
+  of?.runMode ?? "llm";
+
 const printSignal = (signal: Signal): void => {
   logger.info(`${signal.name} (${signal.id})`);
   logger.info(`  prompt:       ${signal.prompt}`);
-  const fields = Object.keys(signal.structuredOutput?.properties ?? {}).join(
-    ", ",
-  );
+  const fields = describeFields(signal.fields, signal.structuredOutput);
   logger.info(`  fields:       ${fields}`);
+  logger.info(`  run mode:     ${describeRunMode(signal)}`);
   logger.info(`  trigger:      ${describeTrigger(signal.trigger)}`);
   logger.info(`  filters:      ${describeFilters(signal.filters)}`);
-  logger.info(`  mode:         ${signal.mode}`);
   logger.info(`  sample rate:  ${signal.sampleRate ?? "none"}`);
   logger.info(`  status:       ${signal.disabled ? "disabled" : "active"}`);
   // `env` = the server routes the signal through its process-level LLM_PROVIDER
@@ -143,14 +178,14 @@ export const handleSignalList = async (
     s.id,
     s.name,
     s.disabled ? "disabled" : "active",
+    describeRunMode(s),
     s.sampleRate === null ? "-" : `${s.sampleRate}%`,
     describeTrigger(s.trigger),
     String(s.filters.length),
-    s.mode,
   ]);
   logger.info(
     renderTable(
-      ["ID", "Name", "Status", "Sample", "Trigger", "Filters", "Mode"],
+      ["ID", "Name", "Status", "Run mode", "Sample", "Trigger", "Filters"],
       rows,
     ),
   );
@@ -172,11 +207,90 @@ export const handleSignalGet = async (
 
 const printVersion = (entry: SignalVersion): void => {
   logger.info(`v${entry.version}  ${entry.createdAt}`);
-  logger.info(`  prompt:  ${entry.definition?.prompt ?? ""}`);
-  const fields = Object.keys(
-    entry.definition?.structuredOutputSchema?.properties ?? {},
-  ).join(", ");
-  logger.info(`  fields:  ${fields}`);
+  logger.info(`  prompt:   ${entry.definition?.prompt ?? ""}`);
+  const fields = describeFields(
+    entry.definition?.fields,
+    entry.definition?.structuredOutputSchema,
+  );
+  logger.info(`  fields:   ${fields}`);
+  logger.info(`  run mode: ${describeRunMode(entry.definition)}`);
+};
+
+/**
+ * The definition a `create` sends: from the flags, or from one signal of a
+ * `--from` file, whose `mode` is a stored signal's `runMode`.
+ */
+const readDefinition = async (
+  name: string | undefined,
+  opts: SignalCreateOpts,
+): Promise<
+  Pick<
+    CreateSignalOptions,
+    "name" | "prompt" | "fields" | "structuredOutput" | "runMode"
+  >
+> => {
+  if (opts.from === undefined) {
+    if (name === undefined) throw new Error("Signal name is required");
+    if (opts.prompt === undefined) throw new Error("--prompt is required");
+    if (opts.schema === undefined) throw new Error("--schema is required");
+    return {
+      name: validateName(name),
+      prompt: validatePrompt(opts.prompt),
+      ...parseSchema(opts.schema),
+      runMode: parseRunMode(opts.runMode, "--run-mode"),
+    };
+  }
+  for (const [flag, value] of [
+    ["--prompt", opts.prompt],
+    ["--schema", opts.schema],
+    ["--run-mode", opts.runMode],
+  ]) {
+    if (value !== undefined) {
+      throw new Error(`${flag} cannot be combined with --from`);
+    }
+  }
+  const signal = pickSignal(await loadSignals(opts.from), name, opts.from);
+  const where = `${opts.from}: signal "${signal.name}"`;
+  const runMode = parseRunMode(signal.mode, `${where}: mode`);
+  if (signal.notes?.length) {
+    logger.warn(`${where}: notes are not saved with the signal`);
+  }
+  return {
+    name: signal.name,
+    prompt: signal.prompt,
+    fields: signal.fields,
+    runMode,
+  };
+};
+
+/**
+ * Fails when the server saved the signal without the run mode asked for: one
+ * from before run modes ignores the key and answers every trace with the LLM.
+ */
+const checkRunModeSaved = (
+  signal: Signal,
+  requested: SignalRunMode | undefined,
+): void => {
+  if (requested === undefined || describeRunMode(signal) === requested) return;
+  throw new Error(
+    `Signal "${signal.name}" (${signal.id}) was saved, but this Laminar ` +
+      `server doesn't support the "${requested}" run mode, so the signal runs ` +
+      'in "llm". Update the server, or delete the signal',
+  );
+};
+
+/** An `optimized` signal with nothing to explain is allowed, but rarely meant. */
+const warnNothingToExplain = (signal: Signal): void => {
+  if (describeRunMode(signal) !== "optimized") return;
+  const explains = Object.values(signal.fields ?? {}).some(
+    (field) =>
+      "options" in field && field.options?.some((option) => option.explain),
+  );
+  if (explains) return;
+  logger.warn(
+    'No answer is marked "explain", so the LLM never runs: this signal only ' +
+      "labels traces, and never alerts or forms clusters.",
+  );
 };
 
 /**
@@ -206,27 +320,22 @@ export const handleSignalVersions = async (
   }
 };
 
-/** `lmnr-cli signal create <name>` */
+/** `lmnr-cli signal create <name>`, or `create [name] --from <file>` */
 export const handleSignalCreate = async (
   client: LaminarClient,
-  name: string,
+  name: string | undefined,
   opts: SignalCreateOpts,
 ): Promise<void> => {
-  const validatedName = validateName(name);
-  const prompt = validatePrompt(opts.prompt);
-  const structuredOutput = parseStructuredOutput(opts.schema);
+  const definition = await readDefinition(name, opts);
   // undefined → the server applies its default (root span finished / >1000 tokens).
   const trigger = parseTrigger(opts.trigger, opts.spanName ?? []);
 
   const signal = await client.signals.create({
-    name: validatedName,
-    prompt,
-    structuredOutput,
+    ...definition,
     ...(trigger !== undefined ? { trigger } : {}),
     ...(opts.filter !== undefined
       ? { filters: opts.filter.map(parseFilter) }
       : {}),
-    ...(opts.mode !== undefined ? { mode: parseMode(opts.mode) } : {}),
     ...(opts.sampleRate !== undefined
       ? { sampleRate: parseSampleRate(opts.sampleRate) }
       : {}),
@@ -238,6 +347,8 @@ export const handleSignalCreate = async (
       : {}),
     ...(opts.model !== undefined ? { model: opts.model } : {}),
   });
+  checkRunModeSaved(signal, definition.runMode);
+  warnNothingToExplain(signal);
 
   if (opts.json) {
     outputJson(signal);
@@ -266,13 +377,14 @@ export const handleSignalUpdate = async (
 
   const trigger = parseTrigger(opts.trigger, opts.spanName ?? []);
 
-  const patch = {
+  const patch: UpdateSignalOptions = {
     ...(opts.name !== undefined ? { name: validateName(opts.name) } : {}),
     ...(opts.prompt !== undefined
       ? { prompt: validatePrompt(opts.prompt) }
       : {}),
-    ...(opts.schema !== undefined
-      ? { structuredOutput: parseStructuredOutput(opts.schema) }
+    ...(opts.schema !== undefined ? parseSchema(opts.schema) : {}),
+    ...(opts.runMode !== undefined
+      ? { runMode: parseRunMode(opts.runMode, "--run-mode") }
       : {}),
     ...(opts.sampleRate !== undefined
       ? { sampleRate: parseSampleRate(opts.sampleRate) }
@@ -285,7 +397,6 @@ export const handleSignalUpdate = async (
       ? { filters: opts.filter.map(parseFilter) }
       : {}),
     ...(opts.filters === false ? { filters: [] } : {}),
-    ...(opts.mode !== undefined ? { mode: parseMode(opts.mode) } : {}),
     // Absent = leave stored route; a half pair is rejected server-side. There
     // is no wire shape for clearing the route back to env.
     ...(opts.llmProfileId !== undefined
@@ -296,8 +407,8 @@ export const handleSignalUpdate = async (
 
   if (Object.keys(patch).length === 0) {
     throw new Error(
-      "Nothing to update. Pass at least one of --name, --prompt, --schema, " +
-        "--trigger, --filter, --no-filters, --mode, --sample-rate, --no-sampling, " +
+      "Nothing to update. Pass at least one of --name, --prompt, --schema, --run-mode, " +
+        "--trigger, --filter, --no-filters, --sample-rate, --no-sampling, " +
         "--disabled, --no-disabled, --llm-profile-id, --model.",
     );
   }
@@ -306,6 +417,10 @@ export const handleSignalUpdate = async (
     await resolveSignalId(client, ref),
     patch,
   );
+  checkRunModeSaved(signal, patch.runMode);
+  if (opts.schema !== undefined || opts.runMode !== undefined) {
+    warnNothingToExplain(signal);
+  }
 
   if (opts.json) {
     outputJson(signal);

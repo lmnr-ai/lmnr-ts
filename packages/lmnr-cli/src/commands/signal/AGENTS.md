@@ -1,10 +1,9 @@
 # Signals (`signal`)
 
-- **A signal's firing config is THREE independent flags, not one nested blob**:
+- **A signal's firing config is TWO independent flags, not one nested blob**:
   `--trigger` (WHEN it's evaluated: `root-span-finished` | `span-name`, with
-  `--span-name` repeatable for the second), `--filter` (WHETHER it runs,
-  repeatable JSON, ANDed) and `--mode` (`batch` | `realtime`). They map to the
-  API's `trigger` / `filters` / `mode`. `--trigger` is a KIND, never a column
+  `--span-name` repeatable for the second) and `--filter` (WHETHER it runs,
+  repeatable JSON, ANDed). They map to the API's `trigger` / `filters`. `--trigger` is a KIND, never a column
   list. Omitted on create → `root-span-finished`; there is no "no trigger" flag.
 - **`--filter` stays `{column, operator, value}` JSON — do NOT turn it into a
   `"col op value"` DSL.** Filters are meant to be versatile and extensible: new
@@ -25,8 +24,24 @@
   `--filter` deliberately does not validate the column, so a bad one reaches the
   server and its 400 names the supported ones (shown verbatim via
   `handleErrorMessage`).
-- `signal update` is a PARTIAL patch, and the three firing flags are independent —
-  changing `--mode` leaves the trigger and filters alone. Omitted flags leave
+- **`--run-mode` maps to `runMode`, and a signals file's `mode` to the same.**
+  Never call it `mode` on a stored signal: servers ignore that key, which once
+  meant `batch` / `realtime`. A file's `mode` can also be `decision`, which only
+  `signal run` takes. `create` requires a mode so that nobody gets the LLM by
+  accident; the server defaults a missing one to `llm`. Which fields fit a mode
+  is the server's rule.
+- **Servers from before run modes ignore the key and return none.**
+  `checkRunModeSaved` turns that into an error after the save, since an
+  `optimized` signal would silently run on the LLM.
+- `create --from <file>` picks one signal by name, or the file's only one, and
+  never renames it. The flags it replaces are refused, not merged.
+- **`--schema` takes `{"fields": {...}}`, or a JSON Schema (`{"properties": ...}`)
+  for older scripts and servers.** `fields` goes through as is; the server owns
+  its rules. Servers older than `fields` return only a JSON Schema
+  (`structuredOutput`, `structuredOutputSchema` on versions), which
+  `describeFields` falls back to.
+- `signal update` is a PARTIAL patch, and the two firing flags are independent.
+  Omitted flags leave
   stored values alone. `--no-sampling` sends `sampleRate: null` (clears the
   stored rate; evaluate every matching trace). `--no-filters` sends `filters: []`.
   An empty patch is an error listing the valid flags, never a silent no-op.
@@ -55,3 +70,11 @@
   server's `{jobId, signalId, totalTraces}`). UUID validation, dedupe and the
   10k cap are the server's (`signals/private/backfill.rs` in lmnr-private);
   any malformed id fails the request. No `--file`/stdin input yet, by design.
+- **`signal run` finds trajectories by content, never by file name.** `readAtif`
+  tells v1 from v2 by the first line, as the ATIF v2 spec asks, and must stay in
+  step with the server, which decides the rest. A folder's other files are skipped
+  and named; the server refuses event streams, so those are skipped with a hint.
+- **A refusal stops `signal run`; any other failure loses one request.** `isRefusal`
+  lists what the next request would hit too. Only a 400 closes the open requests:
+  after a reached limit they were already accepted, and their answers are kept.
+- **`result: null` is an answer:** the LLM found nothing. It isn't a failure.

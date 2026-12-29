@@ -1,15 +1,27 @@
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-
+import { LaminarApiError } from "@lmnr-ai/client";
 import { describe, expect, it } from "vitest";
 
 import {
+  isRefusal,
   listTrajectories,
-  loadSignals,
   packRequests,
   type TrajectoryFile,
 } from "./run";
+
+const v2 = (documentType = "trajectories") =>
+  [
+    {
+      type: "meta",
+      meta: { schema_version: "ATIF-v2.0", document_type: documentType },
+    },
+    { type: "trajectory", trajectory_id: "t", trajectory: {} },
+    { type: "step", trajectory_id: "t", step: { step_id: 1, source: "user" } },
+  ]
+    .map((record) => `${JSON.stringify(record)}\n`)
+    .join("");
 
 const atif = { steps: [{ step_id: 1, source: "user", message: "hi" }] };
 
@@ -32,13 +44,50 @@ void describe("listTrajectories", () => {
     ]);
   });
 
-  void it("refuses a .jsonl file", async () => {
+  void it("takes ATIF v2 files, told apart by their first line", async () => {
     const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
-    const file = join(dir, "trajectories.jsonl");
-    await writeFile(file, `${JSON.stringify({ id: "a", trajectory: atif })}\n`);
-    await expect(listTrajectories(file)).rejects.toThrow(
-      "expected an ATIF .json file",
+    await writeFile(join(dir, "v2.atif.jsonl"), v2());
+    await writeFile(join(dir, "named-json.json"), `\uFEFF${v2()}`);
+    await writeFile(join(dir, "v1.ndjson"), JSON.stringify(atif));
+    await writeFile(join(dir, "events.jsonl"), v2("events"));
+    await writeFile(join(dir, "bare.jsonl"), '{"type":"event","event":{}}\n');
+    await writeFile(join(dir, "log.jsonl"), '{"type":"meta"}\nnot json\n');
+    await writeFile(join(dir, "text.jsonl"), "not json");
+    const found = await listTrajectories(dir);
+    expect(found.trajectories.map((t) => t.id)).toEqual([
+      "named-json",
+      "v1",
+      "v2.atif",
+    ]);
+    const names = (files: string[]) => files.map((f) => relative(dir, f));
+    expect(names(found.eventStreams)).toEqual(["bare.jsonl", "events.jsonl"]);
+    expect(names(found.skipped)).toEqual(["log.jsonl", "text.jsonl"]);
+
+    await expect(listTrajectories(join(dir, "events.jsonl"))).rejects.toThrow(
+      "atif convert",
     );
+    await expect(listTrajectories(join(dir, "text.jsonl"))).rejects.toThrow(
+      "not an ATIF trajectory",
+    );
+    const single = await listTrajectories(join(dir, "v2.atif.jsonl"));
+    expect(single.trajectories.map((t) => t.id)).toEqual(["v2.atif"]);
+  });
+
+  void it("names the bad line of a v2 file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
+    await writeFile(join(dir, "cut.jsonl"), `${v2()}{"type":"st`);
+    await expect(listTrajectories(dir)).rejects.toThrow(
+      "cut.jsonl, line 4, is not valid JSON",
+    );
+  });
+
+  void it("keeps the extension of files that would share an id", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
+    await writeFile(join(dir, "a.json"), JSON.stringify(atif));
+    await writeFile(join(dir, "a.jsonl"), v2());
+    await writeFile(join(dir, "b.json"), JSON.stringify(atif));
+    const { trajectories } = await listTrajectories(dir);
+    expect(trajectories.map((t) => t.id)).toEqual(["a.json", "a.jsonl", "b"]);
   });
 
   void it("names each ATIF file in a folder by its file name", async () => {
@@ -67,7 +116,7 @@ void describe("listTrajectories", () => {
       join("trial-1", "result.json"),
     ]);
     await expect(listTrajectories(join(dir, "config.json"))).rejects.toThrow(
-      'has no "steps" list',
+      'expected a "steps" list',
     );
   });
 
@@ -119,6 +168,11 @@ void describe("packRequests", () => {
     ]);
   });
 
+  void it("fills each request up to the number of files", () => {
+    const files = [file("a", 1), file("b", 1), file("c", 1)];
+    expect(packRequests(files, 10, 2).map((r) => r.length)).toEqual([2, 1]);
+  });
+
   void it("sends a file larger than the budget on its own", () => {
     const requests = packRequests(
       [file("a", 2), file("big", 50), file("c", 2)],
@@ -132,22 +186,14 @@ void describe("packRequests", () => {
   });
 });
 
-void describe("loadSignals", () => {
-  void it("accepts a list or {signals: [...]}", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "signal-run-"));
-    const signal = {
-      name: "done",
-      prompt: "Done?",
-      mode: "decision",
-      fields: { done: { type: "boolean" } },
-    };
-    await writeFile(join(dir, "list.json"), JSON.stringify([signal]));
-    await writeFile(
-      join(dir, "object.yaml"),
-      "signals:\n  - name: done\n    prompt: Done?\n    mode: decision\n" +
-        "    fields: { done: { type: boolean } }\n",
-    );
-    expect(await loadSignals(join(dir, "list.json"))).toEqual([signal]);
-    expect(await loadSignals(join(dir, "object.yaml"))).toEqual([signal]);
+void describe("isRefusal", () => {
+  void it("tells what would fail again from what may pass", () => {
+    const refused = (status: number, body?: unknown) =>
+      isRefusal(new LaminarApiError(status, "no", undefined, body));
+    expect([400, 401, 403, 404].map((s) => refused(s))).not.toContain(false);
+    expect(refused(503, { error: "unavailable" })).toBe(true);
+    expect(refused(503)).toBe(false);
+    expect([413, 429, 500, 502].map((s) => refused(s))).not.toContain(true);
+    expect(isRefusal(new Error("fetch failed"))).toBe(false);
   });
 });

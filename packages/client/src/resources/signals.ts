@@ -1,9 +1,11 @@
 import {
   type Signal,
   type SignalBackfillResult,
+  type SignalField,
+  type SignalFields,
   type SignalFilter,
   type SignalMode,
-  type SignalStructuredOutput,
+  type SignalRunMode,
   type SignalTrigger,
   type SignalVersion,
 } from "@lmnr-ai/types";
@@ -13,7 +15,13 @@ import { BaseResource, type LaminarAuth } from ".";
 export interface CreateSignalOptions {
   name: string;
   prompt: string;
-  structuredOutput: SignalStructuredOutput;
+  /** The payload fields, keyed by name. Send this or `structuredOutput`. */
+  fields?: SignalFields;
+  /**
+   * Deprecated: a JSON Schema (`{"properties": …}`) the server converts to
+   * fields. Only for schemas written before `fields`.
+   */
+  structuredOutput?: Record<string, unknown>;
   /** Omit for no sampling. */
   sampleRate?: number;
   disabled?: boolean;
@@ -21,7 +29,9 @@ export interface CreateSignalOptions {
   trigger?: SignalTrigger;
   /** Omit for the default (>1000 tokens); `[]` runs on every firing trace. */
   filters?: SignalFilter[];
-  /** Defaults to `"realtime"`. */
+  /** Omit for `llm`. Older servers ignore it. */
+  runMode?: SignalRunMode;
+  /** Deprecated: servers ignore it. */
   mode?: SignalMode;
   /**
    * Workspace LLM profile id (discover via `llmProfiles.list()`). Required
@@ -36,48 +46,35 @@ export interface CreateSignalOptions {
 /** Which model answers a signal in a `run` request. */
 export type InlineSignalMode = "decision" | "llm" | "optimized";
 
-/**
- * One field of an inline signal's answer, keyed by its name in `fields`. An
- * option with `explain: true` asks for an explanation whenever the field's
- * answer is that option.
- */
-export type InlineSignalField = {
-  description?: string;
-} & (
-  | { type: "string" | "number" }
-  /** Options only mark `true` or `false` to explain. */
-  | { type: "boolean"; options?: Array<{ value: boolean; explain?: boolean }> }
-  | {
-      type: "enum";
-      options: Array<{
-        value: string;
-        description?: string;
-        explain?: boolean;
-      }>;
-    }
-  /** Options are worth 0, 1, … in order; 2 to 6 of them. */
-  | {
-      type: "score";
-      options: Array<{ description: string; explain?: boolean }>;
-    }
-);
+/** One field of an inline signal's answer: the same shape as a stored signal's. */
+export type InlineSignalField = SignalField;
 
 /**
- * A signal defined inline in a `run` request. `decision` answers boolean, enum
- * and score fields with one Decision model request; `llm` runs the LLM agent;
- * `optimized` decides, then reruns on the LLM when an answer is one to explain.
+ * A signal defined inline, as in a signals file. `llm` and `optimized` are a
+ * stored signal's run modes. `decision` is the Decision model alone: boolean,
+ * enum and score fields, and no explanations.
  */
 export interface InlineSignal {
   name: string;
   prompt: string;
   mode: InlineSignalMode;
-  /** Field name → field, like a stored signal's `structuredOutput.fields`. */
+  /** Field name → field, like a stored signal's `fields`. */
   fields: Record<string, InlineSignalField>;
+  /** Reviewers' feedback on earlier results, oldest first. */
+  notes?: Array<{
+    content: string;
+    source_event?: {
+      summaries?: string[];
+      severity?: "info" | "warning" | "critical";
+      payload?: unknown;
+    };
+  }>;
 }
 
 export interface SignalRunTrajectory {
+  /** Unique in the request, at most 128 characters. */
   id: string;
-  /** An ATIF trajectory. */
+  /** An ATIF v1 document, the records of an ATIF v2 file, or either file's text. */
   trajectory: unknown;
 }
 
@@ -93,30 +90,33 @@ export interface SignalRunEvidence {
   confidence: number;
 }
 
-/**
- * One response line: the answer of one signal on one trajectory. `result` is
- * null when an `llm` run found nothing.
- */
-export type SignalRunLine =
+/** The tokens a run's model calls took. `input_tokens` includes the cached ones. */
+export interface SignalRunUsage {
+  input_tokens: number;
+  cache_read_tokens: number;
+  output_tokens: number;
+}
+
+/** One response line: the answer of one signal on one trajectory, or why there is none. */
+export type SignalRunLine = {
+  id: string;
+  signal: string;
+  run_id: string;
+  usage?: SignalRunUsage;
+} & (
   | {
-      id: string;
-      signal: string;
+      /** Who answered: the Decision model, the LLM, or the LLM after a decision. */
       route: "decision" | "llm" | "hybrid";
+      /** `null` when the LLM found nothing. */
       result: Record<string, unknown> | null;
+      /** What the LLM found, one per distinct issue. */
+      summaries?: string[];
+      severity?: "info" | "warning" | "critical";
       explanations?: Record<string, string>;
       evidence?: Record<string, SignalRunEvidence[]>;
     }
-  | { id: string; signal: string; error: { code: string; message: string } };
-
-/** A 400 from `run`: the server checks the whole request before it runs anything. */
-export class InvalidSignalRunError extends Error {
-  constructor(
-    message: string,
-    public readonly details: string[],
-  ) {
-    super(message);
-  }
-}
+  | { error: { code: string; message: string } }
+);
 
 /**
  * A partial patch. Every field is optional and an ABSENT field leaves the stored
@@ -128,11 +128,17 @@ export interface UpdateSignalOptions {
   /** Must stay unique within the project; the id, events, and alerts are kept. */
   name?: string;
   prompt?: string;
-  structuredOutput?: SignalStructuredOutput;
+  /** Replaces every field. Send this or `structuredOutput`. */
+  fields?: SignalFields;
+  /** Deprecated: a JSON Schema the server converts to fields. */
+  structuredOutput?: Record<string, unknown>;
   sampleRate?: number | null;
   disabled?: boolean;
   trigger?: SignalTrigger;
   filters?: SignalFilter[];
+  /** Older servers ignore it. */
+  runMode?: SignalRunMode;
+  /** Deprecated: servers ignore it. */
   mode?: SignalMode;
   llmProfileId?: string;
   model?: string;
@@ -271,9 +277,25 @@ export class SignalsResource extends BaseResource {
   }
 
   /**
+   * Whether the project could run signals now (`GET /signals/run/check`), at no
+   * cost. Throws the `LaminarApiError` that `run` would, such as a plan without
+   * the Signals API or a reached usage limit.
+   */
+  public async checkRun(): Promise<void> {
+    const response = await fetch(
+      `${this.baseHttpUrl}${this.apiPrefix}/signals/run/check`,
+      { headers: this.headers() },
+    );
+    if (!response.ok) throw await this.apiError(response);
+  }
+
+  /**
    * Runs every signal on every trajectory (`POST /signals/run`) and yields one line
    * per trajectory × signal as each run finishes. The request stays open until the
    * last line; aborting it stops the runs that have not finished.
+   *
+   * A refused request is a `LaminarApiError`. The server checks the whole request
+   * before it runs anything: a 400's `body.details` lists what is wrong.
    */
   public async *run(options: RunSignalsOptions): AsyncGenerator<SignalRunLine> {
     const response = await fetch(
@@ -288,25 +310,7 @@ export class SignalsResource extends BaseResource {
         signal: options.signal,
       },
     );
-    if (response.status === 400) {
-      const text = await response.text();
-      let body: { error?: unknown; details?: unknown } = {};
-      try {
-        body = JSON.parse(text) as typeof body;
-      } catch {
-        // Not JSON: actix rejected the body before the handler ran.
-      }
-      const details = Array.isArray(body.details)
-        ? body.details.map(String)
-        : [];
-      throw new InvalidSignalRunError(
-        typeof body.error === "string" ? body.error : text,
-        details,
-      );
-    }
-    if (!response.ok || !response.body) {
-      await this.handleErrorMessage(response);
-    }
+    if (!response.ok || !response.body) throw await this.apiError(response);
     const decoder = new TextDecoder();
     let buffered = "";
     for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {

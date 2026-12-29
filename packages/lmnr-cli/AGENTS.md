@@ -56,5 +56,5 @@ If you are going to build out a new feature, make sure you read that article to 
 - `src/commands/eval/AGENTS.md` - `eval run` / `eval orchestrate` (Harbor evals; eval.py datasets: describe, generated images, ownership merge, task files, `eval task new`, `eval describe`) and `eval dataset pull / push` (eval datasets: Harbor dataset.toml / [task] names, independent versions, Harbor task hash, pull/push rules): modes, remote image push, remote runs, exit codes
 - `src/commands/llm-profile/AGENTS.md` - LLM profile CRUD, provider flags, update semantics
 - `src/commands/setup/AGENTS.md` - probing an existing project API key
-- `src/commands/signal/AGENTS.md` - trigger / filter / mode flags, repeatable flags, partial updates, backfill
+- `src/commands/signal/AGENTS.md` - trigger / filter / run mode flags, signals files, `signal run` input and failures, repeatable flags, partial updates, backfill
 - `src/commands/skill/AGENTS.md` - skill install core and its two failure policies

@@ -6,9 +6,9 @@
  */
 
 import type {
+  SignalFields,
   SignalFilter,
-  SignalMode,
-  SignalStructuredOutput,
+  SignalRunMode,
   SignalTrigger,
 } from "@lmnr-ai/types";
 
@@ -23,31 +23,36 @@ const parseJsonArg = (raw: string, what: string): unknown => {
   }
 };
 
-/** `type` and `required` may be omitted; they default to `"object"` / all fields. */
-export const parseStructuredOutput = (raw: string): SignalStructuredOutput => {
+/**
+ * `--schema` as the request's payload part. `{"fields": {...}}` is sent as
+ * top-level `fields`; the server checks them. A JSON Schema
+ * (`{"properties": {...}}`), for schemas written before, is sent as
+ * `structuredOutput`, which the server converts to fields; servers older than
+ * `fields` take only this. Its `type` and `required` may be omitted: they
+ * default to `"object"` and every property, as both servers expect.
+ */
+export const parseSchema = (
+  raw: string,
+): { fields: SignalFields } | { structuredOutput: Record<string, unknown> } => {
   const parsed = parseJsonArg(raw, "--schema");
   if (!isPlainObject(parsed)) {
     throw new Error(
-      "--schema must be a JSON object like " +
-        '{"type":"object","properties":{...},"required":[...]}',
+      '--schema must be a JSON object like {"fields":{"<name>":{...}}}',
     );
   }
-  if (!isPlainObject(parsed.properties)) {
-    throw new Error('--schema must carry a "properties" object');
+  if (isPlainObject(parsed.fields)) {
+    return { fields: parsed.fields as SignalFields };
   }
-
-  return {
-    type:
-      parsed.type === undefined
-        ? "object"
-        : (parsed.type as SignalStructuredOutput["type"]),
-    properties:
-      parsed.properties as unknown as SignalStructuredOutput["properties"],
-    required:
-      parsed.required === undefined
-        ? Object.keys(parsed.properties)
-        : (parsed.required as string[]),
-  };
+  if (isPlainObject(parsed.properties)) {
+    return {
+      structuredOutput: {
+        ...parsed,
+        type: parsed.type ?? "object",
+        required: parsed.required ?? Object.keys(parsed.properties),
+      },
+    };
+  }
+  throw new Error('--schema must carry a "fields" object');
 };
 
 /**
@@ -139,13 +144,31 @@ export const parseFilter = (raw: string): SignalFilter => {
   } as SignalFilter;
 };
 
-export const MODES = ["batch", "realtime"] as const;
+export const RUN_MODES = ["llm", "optimized"] as const;
 
-export const parseMode = (raw: string): SignalMode => {
-  if (!(MODES as readonly string[]).includes(raw)) {
-    throw new Error(`--mode must be one of ${MODES.join(", ")} (got "${raw}")`);
+/** `--run-mode`, or the `mode` of a signals file, which can also be `decision`. */
+export const parseRunMode = (
+  raw: string | undefined,
+  what: string,
+): SignalRunMode => {
+  if (raw === undefined) {
+    throw new Error(
+      `${what} is required: "optimized" (recommended when every field is a ` +
+        'boolean, an enum or a score) or "llm"',
+    );
   }
-  return raw as SignalMode;
+  if (raw === "decision") {
+    throw new Error(
+      `${what} "decision" is only for \`signal run\`. A stored signal can be ` +
+        '"optimized", which adds the LLM for answers marked "explain"',
+    );
+  }
+  if (!(RUN_MODES as readonly string[]).includes(raw)) {
+    throw new Error(
+      `${what} must be one of ${RUN_MODES.join(", ")} (got "${raw}")`,
+    );
+  }
+  return raw as SignalRunMode;
 };
 
 /** The 1-95 range is enforced server-side. */

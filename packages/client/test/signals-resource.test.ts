@@ -72,3 +72,53 @@ void describe("SignalsResource.backfill", () => {
     });
   });
 });
+
+void describe("SignalsResource.run", () => {
+  const signals = new SignalsResource("https://api.test.com:443", {
+    type: "apiKey",
+    key: "test-api-key",
+  });
+  const collect = async () => {
+    const lines = [];
+    for await (const line of signals.run({ signals: [], trajectories: [] })) {
+      lines.push(line);
+    }
+    return lines;
+  };
+
+  void it("yields a line per run, across chunks, without the keep-alives", async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream({
+      start(controller) {
+        for (const chunk of ['{"id":"a"', "}\n\n\n{", '"id":"é"}\n\n']) {
+          controller.enqueue(encoder.encode(chunk));
+        }
+        controller.close();
+      },
+    });
+    const mockFetch = mock.fn(() => new Response(body));
+    global.fetch = mockFetch as any;
+    assert.deepStrictEqual(await collect(), [{ id: "a" }, { id: "é" }]);
+    assert.strictEqual(
+      (mockFetch.mock.calls[0] as any).arguments[0],
+      "https://api.test.com:443/v1/signals/run",
+    );
+  });
+
+  void it("throws a refusal with its status, code and details", async () => {
+    const body = { error: "invalid request", details: ["trajectories[0]: x"] };
+    global.fetch = mock.fn(() => Response.json(body, { status: 400 })) as any;
+    await assert.rejects(collect(), { status: 400, body });
+
+    global.fetch = mock.fn(() =>
+      Response.json(
+        { error: "Needs a paid plan", code: "plan_not_eligible" },
+        { status: 403 },
+      ),
+    ) as any;
+    await assert.rejects(signals.checkRun(), {
+      code: "plan_not_eligible",
+      message: "403 Needs a paid plan",
+    });
+  });
+});

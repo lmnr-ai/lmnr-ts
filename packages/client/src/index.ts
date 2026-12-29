@@ -224,15 +224,15 @@ export {
   type CacheOutcome,
   RolloutSessionsResource,
 } from "./resources/rollout-sessions";
-export {
-  type CreateSignalOptions,
-  type InlineSignal,
-  type InlineSignalField,
-  type InlineSignalMode,
-  InvalidSignalRunError,
-  type RunSignalsOptions,
-  type SignalRunEvidence,
-  type SignalRunLine,
-  type SignalRunTrajectory,
-  type UpdateSignalOptions,
+export type {
+  CreateSignalOptions,
+  InlineSignal,
+  InlineSignalField,
+  InlineSignalMode,
+  RunSignalsOptions,
+  SignalRunEvidence,
+  SignalRunLine,
+  SignalRunTrajectory,
+  SignalRunUsage,
+  UpdateSignalOptions,
 } from "./resources/signals";

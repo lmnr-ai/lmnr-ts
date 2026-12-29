@@ -1,14 +1,12 @@
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { basename, extname, join, relative, sep } from "node:path";
+import { dirname, extname, join, relative, sep } from "node:path";
 
 import {
-  type InlineSignal,
-  InvalidSignalRunError,
+  LaminarApiError,
   type LaminarClient,
   type SignalRunTrajectory,
 } from "@lmnr-ai/client";
 import { errorMessage } from "@lmnr-ai/types";
-import { parse as parseYaml } from "yaml";
 
 import { buildLaminarClient } from "../../auth/client";
 import type { GlobalOpts } from "../../auth/with-client";
@@ -18,8 +16,10 @@ import {
   signalRunsFailed,
 } from "../../errors";
 import { emitData, emitErr } from "../../utils/output";
+import { loadSignals } from "./signals-file";
 
 type SignalRunOpts = GlobalOpts & {
+  /** A signals file, see `loadSignals`. */
   signals: string;
 };
 
@@ -29,32 +29,6 @@ const say = (line: string): void => emitErr(`${line}\n`);
 const formatDuration = (ms: number): string => {
   const s = Math.round(ms / 1000);
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
-};
-
-/**
- * Reads the signals file: YAML or JSON, either a list or `{signals: [...]}`.
- * Only the shape is checked here; the server validates each signal and its 400
- * names the one that is wrong.
- */
-export const loadSignals = async (path: string): Promise<InlineSignal[]> => {
-  let parsed: unknown;
-  try {
-    parsed = parseYaml(await readFile(path, "utf8"));
-  } catch (error) {
-    throw invalidSignalRunInput(
-      `Could not read signals from ${path}: ${errorMessage(error)}`,
-    );
-  }
-  const list =
-    parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as { signals?: unknown }).signals
-      : parsed;
-  if (!Array.isArray(list) || list.length === 0) {
-    throw invalidSignalRunInput(
-      `${path} must hold a non-empty list of signals, or {signals: [...]}`,
-    );
-  }
-  return list as InlineSignal[];
 };
 
 const parseJson = (text: string, where: string): unknown => {
@@ -71,8 +45,11 @@ const parseJson = (text: string, where: string): unknown => {
 const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 /** Requests open at once. Each stays open until its own runs finish. */
 const REQUESTS_IN_FLIGHT = 4;
+/** The server's limit on trajectories × signals in one request. */
+const MAX_RUNS_PER_REQUEST = 10_000;
 
-const JSON_EXT = ".json";
+const JSON_LINES_EXTS = [".jsonl", ".ndjson"];
+const ATIF_EXTS = [".json", ...JSON_LINES_EXTS];
 
 /** An ATIF file to run, and its size, which decides which request it goes in. */
 export interface TrajectoryFile {
@@ -81,67 +58,127 @@ export interface TrajectoryFile {
   bytes: number;
 }
 
-/** ATIF requires `steps`; a run folder's other JSON (`config.json`, `result.json`) has none. */
-const isTrajectory = (value: unknown): boolean =>
-  typeof value === "object" &&
-  value !== null &&
-  Array.isArray((value as { steps?: unknown }).steps);
+const EVENT_STREAM_HINT =
+  "convert ATIF event streams with `atif convert <file> --to atif@2.0`";
+
+type AtifContent =
+  | { kind: "trajectory"; trajectory: unknown }
+  | { kind: "events" | "other" };
 
 /**
- * The trajectories to run: an ATIF `.json` file, or a folder searched for them at
- * any depth, following symlinks. A file's id is its path from the folder without
- * `.json` (`runs/run-1.json` is `runs/run-1`), so ids are unique;
- * a single file's id is its name. Dot-folders and `node_modules` are skipped, and so
- * is a folder's JSON that is not a trajectory, which `skipped` lists.
- * Every file is parsed once here, so bad JSON stops the run before anything is sent.
+ * Reads an ATIF file: a v1 document, or the records of a v2 one. The two are told
+ * apart by the first line, not by the file name, as the v2 spec asks. Anything else
+ * is a run folder's other JSON (`config.json`, a log): v1 requires `steps`, and v2
+ * starts with a `meta` record that says whether the file holds trajectories.
+ */
+const readAtif = async (path: string): Promise<AtifContent> => {
+  const text = (await readFile(path, "utf8")).replace(/^\uFEFF/, "").trim();
+  const lines = text.split("\n");
+  const first = asRecord(tryParse(lines[0]));
+  if (
+    (first?.type === "meta" || first?.type === "event") &&
+    first.steps === undefined
+  ) {
+    const meta = asRecord(first.meta);
+    if (first.type === "event" || meta?.document_type === "events") {
+      return { kind: "events" };
+    }
+    if (!String(meta?.schema_version).startsWith("ATIF-v")) {
+      return { kind: "other" };
+    }
+    const records = lines.flatMap((line, index) =>
+      line.trim() ? [parseJson(line, `${path}, line ${index + 1},`)] : [],
+    );
+    return { kind: "trajectory", trajectory: records };
+  }
+  // A log's lines are not ours to judge, so only a .json file must be valid JSON.
+  const document = JSON_LINES_EXTS.includes(extname(path))
+    ? tryParse(text)
+    : parseJson(text, path);
+  return Array.isArray(asRecord(document)?.steps)
+    ? { kind: "trajectory", trajectory: document }
+    : { kind: "other" };
+};
+
+const tryParse = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+/**
+ * The trajectories to run: an ATIF file, or a folder searched for them at any
+ * depth, following symlinks. A file's id is its path from the folder without the
+ * extension (`runs/run-1.json` is `runs/run-1`), kept only when two files would
+ * share an id; a single file's id is its name. Dot-folders and `node_modules` are
+ * skipped, and so are a folder's files that hold no trajectory, which `skipped` and
+ * `eventStreams` list. Every file is parsed once here, so bad JSON stops the run
+ * before anything is sent.
  */
 export const listTrajectories = async (
   path: string,
-): Promise<{ trajectories: TrajectoryFile[]; skipped: string[] }> => {
+): Promise<{
+  trajectories: TrajectoryFile[];
+  skipped: string[];
+  eventStreams: string[];
+}> => {
   const info = await stat(path).catch(() => {
     throw invalidSignalRunInput(`${path} does not exist`);
   });
   const files = info.isDirectory()
-    ? (await findJsonFiles(path)).sort()
-    : extname(path) === JSON_EXT
+    ? (await findAtifFiles(path)).sort()
+    : ATIF_EXTS.includes(extname(path))
       ? [path]
       : [];
   if (files.length === 0) {
     throw invalidSignalRunInput(
-      `${path}: expected an ATIF .json file, or a folder with ATIF .json files`,
+      `${path}: expected an ATIF file (${ATIF_EXTS.join(", ")}), or a folder with ATIF files`,
     );
   }
-  const listed: TrajectoryFile[] = [];
+  const root = info.isDirectory() ? path : dirname(path);
+  const nameOf = (file: string) => relative(root, file).split(sep).join("/");
+  const idOf = (file: string) => nameOf(file).slice(0, -extname(file).length);
+  const listed: Array<{ path: string; bytes: number }> = [];
   const skipped: string[] = [];
+  const eventStreams: string[] = [];
   for (const file of files) {
-    const text = await readFile(file, "utf8");
-    if (!isTrajectory(parseJson(text, file))) {
-      if (!info.isDirectory()) {
-        throw invalidSignalRunInput(
-          `${file} is not an ATIF trajectory: it has no "steps" list`,
-        );
-      }
-      skipped.push(file);
-      continue;
+    const { kind } = await readAtif(file);
+    if (kind === "trajectory") {
+      listed.push({ path: file, bytes: (await stat(file)).size });
+    } else {
+      (kind === "events" ? eventStreams : skipped).push(file);
     }
-    listed.push({
-      id: info.isDirectory()
-        ? relative(path, file).slice(0, -JSON_EXT.length).split(sep).join("/")
-        : basename(file, JSON_EXT),
-      path: file,
-      bytes: Buffer.byteLength(text),
-    });
   }
   if (listed.length === 0) {
-    throw invalidSignalRunInput(
-      `${path}: none of its .json files is an ATIF trajectory (with a "steps" list)`,
-    );
+    const what = info.isDirectory()
+      ? "none of its files is an ATIF trajectory"
+      : "not an ATIF trajectory";
+    const why =
+      eventStreams.length > 0
+        ? EVENT_STREAM_HINT
+        : 'expected a "steps" list (v1) or a first line with "type": "meta" (v2)';
+    throw invalidSignalRunInput(`${path}: ${what}; ${why}`);
   }
-  return { trajectories: listed, skipped };
+  const uses = new Map<string, number>();
+  for (const file of listed) {
+    uses.set(idOf(file.path), (uses.get(idOf(file.path)) ?? 0) + 1);
+  }
+  const trajectories = listed.map((file) => ({
+    ...file,
+    id: uses.get(idOf(file.path)) === 1 ? idOf(file.path) : nameOf(file.path),
+  }));
+  return { trajectories, skipped, eventStreams };
 };
 
 /** `ancestors` holds the real paths of the folders above, so only a symlink loop stops the walk. */
-const findJsonFiles = async (
+const findAtifFiles = async (
   dir: string,
   ancestors: ReadonlySet<string> = new Set(),
 ): Promise<string[]> => {
@@ -162,27 +199,32 @@ const findJsonFiles = async (
       if (target.isDirectory()) {
         const skip =
           entry.name.startsWith(".") || entry.name === "node_modules";
-        return skip ? [] : findJsonFiles(full, above);
+        return skip ? [] : findAtifFiles(full, above);
       }
-      return target.isFile() && extname(entry.name) === JSON_EXT ? [full] : [];
+      return target.isFile() && ATIF_EXTS.includes(extname(entry.name))
+        ? [full]
+        : [];
     }),
   );
   return nested.flat();
 };
 
 /**
- * Splits the files into requests of at most `budget` bytes, in order. A file larger
- * than the budget goes alone, and the server decides whether it fits its limit.
+ * Splits the files into requests of at most `budget` bytes and `maxFiles` files, in
+ * order. A file larger than the budget goes alone, and the server decides whether it
+ * fits its limit.
  */
 export const packRequests = (
   files: TrajectoryFile[],
   budget: number,
+  maxFiles = Number.POSITIVE_INFINITY,
 ): TrajectoryFile[][] => {
   const requests: TrajectoryFile[][] = [];
   let current: TrajectoryFile[] = [];
   let size = 0;
   for (const file of files) {
-    if (current.length > 0 && size + file.bytes > budget) {
+    const full = size + file.bytes > budget || current.length >= maxFiles;
+    if (current.length > 0 && full) {
       requests.push(current);
       current = [];
       size = 0;
@@ -220,38 +262,98 @@ const readTrajectories = (
   files: TrajectoryFile[],
 ): Promise<SignalRunTrajectory[]> =>
   Promise.all(
-    files.map(async (file) => ({
-      id: file.id,
-      trajectory: JSON.parse(await readFile(file.path, "utf8")) as unknown,
-    })),
+    files.map(async ({ id, path }) => {
+      const atif = await readAtif(path);
+      if (atif.kind !== "trajectory") throw new Error(`${path} has changed`);
+      return { id, trajectory: atif.trajectory };
+    }),
   );
 
+/**
+ * Whether the next request would be refused too: the input, the login, the plan or
+ * the server's setup is wrong. The server's own 503 has a JSON body, unlike a
+ * proxy's, which passes.
+ */
+export const isRefusal = (error: unknown): error is LaminarApiError =>
+  error instanceof LaminarApiError &&
+  ([400, 401, 403, 404].includes(error.status) ||
+    (error.status === 503 && error.body !== undefined));
+
+/** `files` are the refused request's, which the server's details name by index. */
+const refusalError = (
+  error: LaminarApiError,
+  files: TrajectoryFile[],
+): Error => {
+  if (error.status === 404) {
+    return new Error(
+      "This Laminar server doesn't have the Signals API. Update the server to use `signal run`",
+    );
+  }
+  if (error.status !== 400) return error;
+  const { details } = (error.body ?? {}) as { details?: unknown };
+  const lines = (Array.isArray(details) ? details : []).map((detail) =>
+    String(detail).replace(
+      /^trajectories\[(\d+)\]/,
+      (whole, index) => files[Number(index)]?.path ?? whole,
+    ),
+  );
+  return invalidSignalRunInput(
+    [error.message, ...lines.map((line) => `  ${line}`)].join("\n"),
+  );
+};
+
+const plural = (n: number, one: string, many = `${one}s`): string =>
+  `${n} ${n === 1 ? one : many}`;
+
+const firstOf = (files: string[]): string =>
+  files.slice(0, 3).join(", ") +
+  (files.length > 3 ? ` and ${files.length - 3} more` : "");
+
 export const handleSignalRun = async (
-  _client: LaminarClient,
+  client: LaminarClient,
   input: string,
   opts: SignalRunOpts,
 ): Promise<void> => {
-  const signals = await loadSignals(opts.signals);
-  const { trajectories: files, skipped } = await listTrajectories(input);
+  const signals = await loadSignals(opts.signals).catch((error) => {
+    throw invalidSignalRunInput(errorMessage(error));
+  });
+  const {
+    trajectories: files,
+    skipped,
+    eventStreams,
+  } = await listTrajectories(input);
   if (skipped.length > 0) {
-    const shown = skipped.slice(0, 3).join(", ");
-    const more = skipped.length > 3 ? ` and ${skipped.length - 3} more` : "";
     say(
-      `Skipped ${skipped.length} .json file${skipped.length === 1 ? "" : "s"} ` +
-        `without a "steps" list: ${shown}${more}`,
+      `Skipped ${plural(skipped.length, "file")} without an ATIF trajectory: ${firstOf(skipped)}`,
     );
   }
+  if (eventStreams.length > 0) {
+    say(
+      `Skipped ${plural(eventStreams.length, "ATIF event stream")}: ${firstOf(eventStreams)}; ${EVENT_STREAM_HINT}`,
+    );
+  }
+  await client.signals.checkRun().catch((error) => {
+    // A server can have the Signals API without the check: `run` tells then.
+    if (!isRefusal(error) || error.status === 404) return;
+    throw refusalError(error, []);
+  });
   const budget = MAX_REQUEST_BYTES - Buffer.byteLength(JSON.stringify(signals));
-  const requests = packRequests(files, budget);
+  const requests = packRequests(
+    files,
+    budget,
+    Math.floor(MAX_RUNS_PER_REQUEST / signals.length),
+  );
   const total = files.length * signals.length;
   const progress = process.stderr.isTTY && !opts.json;
   say(
-    `Running ${signals.length} signals on ${files.length} trajectories ` +
-      `(${total} runs) in ${requests.length} request${requests.length === 1 ? "" : "s"}`,
+    `Running ${plural(signals.length, "signal")} on ` +
+      `${plural(files.length, "trajectory", "trajectories")} ` +
+      `(${plural(total, "run")}) in ${plural(requests.length, "request")}`,
   );
 
-  // Ctrl-C and a refused request both close every open request; the server stops
-  // the runs not yet finished.
+  // Ctrl-C and a 400 both close every open request; the server stops the runs not
+  // yet finished. Another refusal only stops new requests: those already open were
+  // accepted, and keep their answers.
   const abort = new AbortController();
   const onInterrupt = () => abort.abort();
   process.once("SIGINT", onInterrupt);
@@ -259,7 +361,8 @@ export const handleSignalRun = async (
   const startedAt = Date.now();
   let done = 0;
   let failed = 0;
-  let refused: InvalidSignalRunError | undefined;
+  let foundNothing = 0;
+  let refused: Error | undefined;
   let lostRequests = 0;
 
   const send = async (
@@ -268,14 +371,15 @@ export const handleSignalRun = async (
   ): Promise<void> => {
     try {
       const trajectories = await readTrajectories(batch);
-      const client = await freshClient();
-      for await (const line of client.signals.run({
+      const requestClient = await freshClient();
+      for await (const line of requestClient.signals.run({
         signals,
         trajectories,
         signal: abort.signal,
       })) {
         done += 1;
         if ("error" in line) failed += 1;
+        else if (line.result === null) foundNothing += 1;
         emitData(`${JSON.stringify(line)}\n`);
         if (progress) {
           emitErr(
@@ -285,21 +389,21 @@ export const handleSignalRun = async (
       }
     } catch (error) {
       if (abort.signal.aborted) return;
-      if (error instanceof InvalidSignalRunError) {
-        refused ??= error;
-        abort.abort();
+      if (isRefusal(error)) {
+        refused ??= refusalError(error, batch);
+        if (error.status === 400) abort.abort();
         return;
       }
       lostRequests += 1;
       say(
-        `\nRequest ${index + 1} of ${requests.length} (${batch.length} trajectories) failed: ${errorMessage(error)}`,
+        `\nRequest ${index + 1} of ${requests.length} (${plural(batch.length, "trajectory", "trajectories")}) failed: ${errorMessage(error)}`,
       );
     }
   };
 
   let next = 0;
   const lane = async (): Promise<void> => {
-    while (next < requests.length && !abort.signal.aborted) {
+    while (next < requests.length && !abort.signal.aborted && !refused) {
       const index = next++;
       await send(requests[index], index);
     }
@@ -311,22 +415,21 @@ export const handleSignalRun = async (
     if (progress) emitErr("\n");
     await flushStdout();
   }
-  if (refused) {
-    throw invalidSignalRunInput(
-      [refused.message, ...refused.details.map((d) => `  ${d}`)].join("\n"),
-    );
-  }
+  if (refused && done === 0) throw refused;
+  const nothing = foundNothing > 0 ? ` (${foundNothing} found nothing)` : "";
   say(
     `${done} of ${total} runs in ${formatDuration(Date.now() - startedAt)}: ` +
-      `${done - failed} answered, ${failed} failed`,
+      `${done - failed} answered${nothing}, ${failed} failed`,
   );
+  if (refused) throw refused;
   if (abort.signal.aborted) {
     throw signalRunInterrupted(
       "Stopped; the runs not yet finished were cancelled",
     );
   }
   if (done < total) {
-    const lost = lostRequests > 0 ? `; ${lostRequests} requests failed` : "";
+    const lost =
+      lostRequests > 0 ? `; ${plural(lostRequests, "request")} failed` : "";
     throw signalRunsFailed(
       `Only ${done} of ${total} runs answered${lost}; the rest have no result`,
     );

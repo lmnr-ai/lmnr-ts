@@ -349,8 +349,21 @@ Examples:
     )
     .option("--json", "Output structured JSON to stdout");
 
+  const RUN_MODE_HELP = `
+Run mode, which model answers:
+  optimized   Our Decision model, small and fast, answers every trace. The LLM
+              runs only when an answer is one marked "explain": true, and then
+              has the last word. Boolean, enum and score fields only.
+              Recommended whenever your fields allow it.
+  llm         The LLM answers every trace. Needed for string and number fields.
+
+  In optimized, mark the answers worth acting on with "explain": true. Only the
+  LLM's events alert and form clusters. Every other trace still gets an event
+  that just labels it; add route != 'decision' to SQL that counts findings.
+`;
+
   const TRIGGER_HELP = `
-Three separate things decide when a signal runs:
+Two separate things decide when a signal runs:
 
   --trigger   WHEN it is evaluated (one choice):
                 root-span-finished   the trace's root span finished (default)
@@ -363,10 +376,8 @@ Three separate things decide when a signal runs:
               Properties of the whole trace:
                 total_token_count  eq|ne|gt|gte|lt|lte  <number>
                 status             eq | ne              error | success
-                span_names         eq (include) | ne (do not include)  <name>
+                span_names, tags   includes | not_includes  ["<name>", ...]
               No filters means it runs on every trace it fires for.
-
-  --mode      HOW it runs: batch or realtime. Omitted → realtime.
 
 Note --span-name (the TRIGGER, matched in the firing batch) and the span_names
 FILTER (matched anywhere in the trace) are different things.
@@ -379,7 +390,8 @@ FILTER (matched anywhere in the trace) are different things.
     )
     .argument(
       "<input>",
-      "An ATIF .json file, or a folder searched for them (ids are paths, e.g. runs/run-1)",
+      "An ATIF file, v1 (.json) or v2 (.jsonl, .ndjson), or a folder searched " +
+        "for them (ids are paths, e.g. runs/run-1)",
     )
     .requiredOption(
       "--signals <file>",
@@ -416,25 +428,36 @@ Signals file (YAML or JSON), a list or {signals: [...]}:
     fields:
       category: { type: string }
 
-decision: the Decision model answers boolean, enum and score fields in one
-request. llm: the LLM agent answers any field. optimized: decision, then the
-LLM reruns the signal when the answer is an option marked "explain: true".
+Modes:
+  decision    Our Decision model, small and fast, answers every signal alone.
+              Boolean, enum and score fields only; no explanations.
+  optimized   As decision, then the LLM runs when an answer is one marked
+              "explain: true", and has the last word. Recommended whenever your
+              fields allow it.
+  llm         The LLM answers. Needed for string and number fields.
 
-Each output line is {"id", "signal", "route", "result"}, with "explanations"
-and "evidence" when there are any, or {"id", "signal", "error"}, in the order
-the runs finish. The command waits until every run is done (up to
-30 minutes); Ctrl-C stops the runs that have not finished.
+Each output line is one run, in the order the runs finish:
+  id, signal, run_id     The trajectory, the signal, and the run's own id.
+  result                 The fields. null when the LLM found nothing.
+  route                  Who answered: decision, llm, or hybrid (the LLM, after
+                         a decision).
+  summaries, severity    What the LLM found, when it found something.
+  explanations           By field, for the answers marked "explain".
+  evidence               By field, the steps behind a decision.
+  usage                  The tokens the run took.
+  error                  In place of result, when the run failed.
+
+The command waits until every run is done (up to 30 minutes per request).
+Ctrl-C stops the runs that have not finished.
 
 Nothing is stored: the trajectories and the results exist only in this
 command's output, and no traces or signal events appear in Laminar. To keep
 them in your project:
   1. Send the traces to Laminar as usual, with the Laminar SDK in your agent.
-  2. Create the signal:
-       $ lmnr-cli signal create "Task completed" \\
-           --prompt "Judge whether the agent completed the user's task." \\
-           --schema '{"properties":{"passed":{"type":"boolean"}}}'
+  2. Save the signal, in mode optimized or llm:
+       $ lmnr-cli signal create outcome --from signals.yaml
   3. Run it over those traces (find their ids with \`lmnr-cli sql query\`):
-       $ lmnr-cli signal backfill "Task completed" <trace-id> <trace-id> ...
+       $ lmnr-cli signal backfill outcome <trace-id> <trace-id> ...
 
 Examples:
   $ lmnr-cli signal run ./trajectories/ --signals signals.yaml > results.jsonl
@@ -450,7 +473,9 @@ Examples:
 
   signalCmd
     .command("get")
-    .description("Show one signal with its trigger, filters, and mode")
+    .description(
+      "Show one signal with its fields, run mode, trigger, and filters",
+    )
     .argument("<signal>", "Signal id or name")
     .action(withProjectClient(handleSignalGet));
 
@@ -475,16 +500,29 @@ Examples:
   signalCmd
     .command("create")
     .description("Create a signal with a payload schema, trigger, and filters")
-    .argument("<name>", "Signal name (unique per project, max 255 chars)")
-    .requiredOption(
-      "--prompt <prompt>",
-      "LLM instruction describing what to detect in a trace",
+    .argument(
+      "[name]",
+      "Signal name (unique per project, max 255 chars). Optional with --from " +
+        "when the file has one signal",
     )
-    .requiredOption(
+    .option(
+      "--prompt <prompt>",
+      "LLM instruction describing what to detect in a trace. Required without --from",
+    )
+    .option(
       "--schema <json>",
-      "Payload schema as JSON: " +
-        '\'{"properties":{"<field>":{"type":"string|number|boolean",' +
-        '"description":"...","enum":["..."]}}}\'',
+      "Required without --from. Payload fields as JSON: " +
+        '\'{"fields":{"<name>":{"type":"string|number|boolean|enum|score",' +
+        '"description":"...","options":[...]}}}\'. See Fields below.',
+    )
+    .option(
+      "--run-mode <mode>",
+      "optimized | llm. Required without --from. See Run mode below",
+    )
+    .option(
+      "--from <file>",
+      "Take the name, prompt, mode and fields from a YAML or JSON signals " +
+        "file instead of flags. See Signals file below",
     )
     .option(
       "--trigger <kind>",
@@ -505,7 +543,6 @@ Examples:
         "Omitted → the default >1000 tokens",
       collectFlag,
     )
-    .option("--mode <mode>", "batch | realtime. Omitted → realtime")
     .option(
       "--sample-rate <percent>",
       "Evaluate only this percent of matching traces (1-95). Omitted → no sampling",
@@ -528,34 +565,59 @@ Examples:
       `
 Creates a Signal exactly as the UI's "Create signal" flow does, including the
 auto-created critical-severity alert subscribed to your email.
-
-Payload schema rules (identical to the UI):
-  - field names must be identifiers: ^[a-zA-Z_][a-zA-Z0-9_]*$
-  - field types: "string", "number", "boolean" (enum: "string" + "enum": [...])
-  - every field is required
-${TRIGGER_HELP}
+${RUN_MODE_HELP}${TRIGGER_HELP}
 LLM profile (self-hosted only):
   --llm-profile-id <id> and --model <name> together pick a workspace LLM
   profile and one of its models to run the signal on. Both are REQUIRED on
-  self-hosted deployments and REJECTED on Laminar Cloud. Discover profile ids
+  self-hosted deployments and REJECTED on Laminar Cloud. On self-hosted,
+  "--run-mode optimized" takes a laminar_cloud profile. Discover profile ids
   with \`lmnr-cli llm-profile list\`.
 
+Fields:
+  Each field is keyed by its name in "fields", and every field is filled in.
+  Names are identifiers, or dotted paths of them (metadata.reason).
+  Types: string, number, boolean, enum, score. Enum and score fields need
+  "options"; a boolean's are optional. An option can have a "description", and
+  "explain": true asks the LLM to explain that answer.
+    { "type": "boolean", "options": [{ "value": true, "explain": true }] }
+    { "type": "enum", "options": [{ "value": "low" }, { "value": "high",
+      "description": "Blocks the user", "explain": true }] }
+    { "type": "score", "options": [{ "description": "Ignores it" },
+      { "description": "Follows it" }] }      # worth 0, 1, … in order
+  "signal get --json" prints them under "fields".
+
+Signals file (YAML or JSON), a list or {signals: [...]}:
+  - name: frustrated_users
+    prompt: Was the user frustrated?
+    mode: optimized
+    fields:
+      frustrated:
+        type: boolean
+        options: [{ value: true, explain: true }]
+
 Examples:
-  $ lmnr-cli signal create "Refund requests" \\
+  $ lmnr-cli signal create "Frustrated users" \\
+      --prompt "Was the user frustrated?" --run-mode optimized \\
+      --schema '{"fields":{"frustrated":{"type":"boolean",\
+"options":[{"value":true,"explain":true}]}}}'
+
+  $ lmnr-cli signal create frustrated_users --from signals.yaml
+
+  $ lmnr-cli signal create "Refund requests" --run-mode llm \\
       --prompt "Detect when the user asks for a refund. Extract the reason." \\
-      --schema '{"properties":{"reason":{"type":"string","description":"Refund reason"}}}'
+      --schema '{"fields":{"reason":{"type":"string","description":"Refund reason"}}}'
 
   $ lmnr-cli signal create "Agent failures" \\
-      --prompt "Find failures. Rate severity." \\
-      --schema '{"properties":{"sev":{"type":"string","enum":["low","high"],\
-"description":"Severity"}}}' \\
+      --prompt "Find failures. Rate severity." --run-mode optimized \\
+      --schema '{"fields":{"sev":{"type":"enum",\
+"options":[{"value":"none"},{"value":"high","explain":true}],"description":"Severity"}}}' \\
       --trigger span-name --span-name agent.run \\
       --filter '{"column":"status","operator":"eq","value":"error"}' \\
-      --mode realtime --sample-rate 25 --json
+      --sample-rate 25 --json
 
-  $ lmnr-cli signal create "Refund requests" \\
+  $ lmnr-cli signal create "Refund requests" --run-mode llm \\
       --prompt "Detect refund asks." \\
-      --schema '{"properties":{"reason":{"type":"string","description":"Refund reason"}}}' \\
+      --schema '{"fields":{"reason":{"type":"string","description":"Refund reason"}}}' \\
       --llm-profile-id 3f6c9f1e-8f4b-4b0e-9d3a-2f4f4a6d8b11 --model gpt-4o
 `,
     );
@@ -571,7 +633,7 @@ Examples:
     .option("--prompt <prompt>", "Replace the LLM instruction")
     .option(
       "--schema <json>",
-      "Replace the payload schema (same shape as create)",
+      "Replace the payload fields (same shape as create)",
     )
     .option(
       "--trigger <kind>",
@@ -593,7 +655,7 @@ Examples:
       "--no-filters",
       "Clear all filters (run on every trace it fires for)",
     )
-    .option("--mode <mode>", "batch | realtime")
+    .option("--run-mode <mode>", "Change which model answers: optimized | llm")
     .option("--sample-rate <percent>", "Set the sampling percent (1-95)")
     .option("--no-sampling", "Clear sampling (evaluate every matching trace)")
     .option("--disabled", "Deactivate the signal")
@@ -614,11 +676,13 @@ Examples:
       `
 This is a PARTIAL update: any flag you omit keeps its stored value, so changing
 the prompt will not clear sampling, reactivate a disabled signal, or alter when
-it fires. --trigger, --filter, and --mode are independent — changing one leaves
-the other two alone. --filter REPLACES the whole filter set. --llm-profile-id
+it fires. --trigger and --filter are independent — changing one leaves the
+other alone. --filter REPLACES the whole filter set. --llm-profile-id
 and --model must be passed together to re-route the signal (self-hosted only).
 --name renames in place: the id, events, clusters, and alerts are kept.
-${TRIGGER_HELP}
+A change that doesn't fit the run mode, such as a string field on an optimized
+signal, is refused; pass --run-mode with it.
+${RUN_MODE_HELP}${TRIGGER_HELP}
 Examples:
   $ lmnr-cli signal update "Refund requests" --name "Refund asks"
   $ lmnr-cli signal update "Refund requests" --prompt "Detect refund asks only"
@@ -629,9 +693,9 @@ Examples:
   $ lmnr-cli signal update "Refund requests" \\
       --filter '{"column":"total_token_count","operator":"gt","value":"5000"}'
   $ lmnr-cli signal update "Refund requests" --no-filters
+  $ lmnr-cli signal update "Frustrated users" --run-mode llm
   $ lmnr-cli signal update "Refund requests" \\
       --llm-profile-id 3f6c9f1e-8f4b-4b0e-9d3a-2f4f4a6d8b11 --model gpt-4o-mini
-  $ lmnr-cli signal update "Refund requests" --mode realtime
   $ lmnr-cli signal update "Refund requests" \\
       --trigger span-name --span-name agent.run --span-name worker.step
 `,
@@ -1152,7 +1216,8 @@ Examples:
       .requiredOption(
         "--provider <provider>",
         "openai_completions | openai_responses | gemini | bedrock | " +
-          "azure_chat_completions | azure_responses | azure_anthropic | custom",
+          "azure_chat_completions | azure_responses | azure_anthropic | " +
+          "laminar_cloud | custom",
       ),
   )
     .action(withProjectClient(handleLlmProfileCreate))
@@ -1165,6 +1230,9 @@ Per-provider flags (everything else is rejected server-side):
                            --provider-base-url; optional --api-version
   bedrock:                 --region + either --access-key-id with
                            --secret-access-key, or --token
+  laminar_cloud:           --api-key, a project API key from Laminar Cloud.
+                           Signals pinned to it run on Laminar's models, and
+                           can be optimized. No --model: Cloud picks it
   custom (OpenAI-compat):  --api-key + --provider-base-url;
                            optional --header <name=value> (repeatable)
 
@@ -1175,6 +1243,9 @@ Examples:
   $ lmnr-cli llm-profile create bedrock-eu --provider bedrock \\
       --region eu-west-1 --access-key-id AKIA... --secret-access-key ... \\
       --model anthropic.claude-3-5-sonnet-20240620-v1:0
+
+  $ lmnr-cli llm-profile create laminar-cloud --provider laminar_cloud \\
+      --api-key <laminar-cloud-project-key>
 
   $ lmnr-cli llm-profile create gateway --provider custom \\
       --provider-base-url https://gw.internal.example.com --api-key key \\
