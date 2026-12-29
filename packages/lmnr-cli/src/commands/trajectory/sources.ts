@@ -256,7 +256,8 @@ export class CodexRollouts {
       text: readText(other.path),
       rolloutId: other.rolloutId,
     }));
-    this.checkReadable(path, [rollout, ...others]);
+    const infos = [...(own ? [own] : []), ...related].map(({ info }) => info);
+    this.checkReadable(path, [rollout, ...others], infos);
     return { ...rollout, related: others };
   }
 
@@ -264,13 +265,32 @@ export class CodexRollouts {
    * A stored turn never changes, so one that lacks a subagent or its history
    * must not be pushed. A rollout names the ones it goes with.
    */
-  private checkReadable(path: string, rollouts: CodexRollout[]): void {
+  private checkReadable(
+    path: string,
+    rollouts: CodexRollout[],
+    infos: CodexRolloutInfo[],
+  ): void {
+    // A session always has the ids of its own threads, so for another file of
+    // one of those only `baseRolloutId` says that it is needed.
+    const ownThreads = new Set(
+      infos
+        .filter((info, i) => i === 0 || !info.parentThreadId)
+        .map((info) => info.threadId),
+    );
     for (const [other, error] of this.unreadable) {
+      if (other === path) {
+        continue;
+      }
+      const rolloutId = rolloutIdOf(other);
       // A reverted thread's file has the thread's id and its own.
       const ids = basename(other).match(UUID) ?? [];
       if (
-        other !== path &&
-        ids.some((id) => rollouts.some(({ text }) => text.includes(id)))
+        infos.some((info) => rolloutId && info.baseRolloutId === rolloutId) ||
+        ids.some(
+          (id) =>
+            !ownThreads.has(id) &&
+            rollouts.some(({ text }) => text.includes(id)),
+        )
       ) {
         throw new Error(
           `It refers to ${other}, which can't be read: ${errorMessage(error)}`,

@@ -308,6 +308,21 @@ describe("trajectory push of an agent's sessions", () => {
     expect(upload).not.toHaveBeenCalled();
   });
 
+  it("minds an unreadable file of its own thread only as its history", async () => {
+    const day = "codex/sessions/2026/12/29/rollout-2026-12-29T10-00-00";
+    const revert = CHILD.replace("01a2", "ffff");
+    const broken = write(`${day}-${PARENT}-${revert}.jsonl.zst`, "broken");
+    const parent = write(`${day}-${PARENT}.jsonl`, codexSession(PARENT));
+    expect((await push([parent])).trajectories).toMatchObject([
+      { status: "imported" },
+    ]);
+    const history_base = { thread_id: revert };
+    write(`${day}-${PARENT}.jsonl`, codexSession(PARENT, { history_base }));
+    const { trajectories } = await push([parent]);
+    expect(trajectories).toMatchObject([{ status: "failed" }]);
+    expect(trajectories[0].error).toContain(broken);
+  });
+
   it("asks first, so without a terminal it needs --yes", async () => {
     write("claude/projects/p/s1.jsonl", claudeSession("s1", 2));
     const pushed = push([], { from: "claude-code" });
