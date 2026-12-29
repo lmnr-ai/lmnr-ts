@@ -1,5 +1,5 @@
+import type { Defs } from "./defs";
 import { isObject, lastOf, parseJson } from "./json";
-import type { ToolSets } from "./tool-sets";
 import type {
   Content,
   LmnrMessage,
@@ -7,6 +7,7 @@ import type {
   SessionTurn,
   Step,
   ToolCall,
+  ToolDefinition,
   Trajectory,
 } from "./types";
 
@@ -38,6 +39,12 @@ interface Turn {
   /** Index of its first step. */
   start: number;
   isMarked: boolean;
+}
+
+/** What a call was configured with, by the keys in `Defs`. */
+interface Config {
+  tools?: string;
+  prompt?: string;
 }
 
 const time = (ms: number): string =>
@@ -109,13 +116,13 @@ export class TrajectoryBuilder {
   private isRebased = false;
   private turns: Turn[] = [];
   private readonly calls = new Map<string, { step: Step; call: ToolCall }>();
-  private readonly toolSetOf = new Map<Step, string | undefined>();
-  private toolSet: string | undefined;
+  private config: Config = {};
+  private readonly configOf = new Map<Step, Config>();
   /** When the last thing the next call reads arrived. */
   private inputMs: number | undefined;
   private callEndMs: number | undefined;
 
-  constructor(private readonly toolSets: ToolSets) {}
+  constructor(private readonly defs: Defs) {}
 
   // --- Turns ---
 
@@ -243,7 +250,7 @@ export class TrajectoryBuilder {
         },
       },
     });
-    this.toolSetOf.set(step, this.toolSet);
+    this.configOf.set(step, this.config);
     return step;
   }
 
@@ -381,8 +388,15 @@ export class TrajectoryBuilder {
   }
 
   /** The calls from here on are offered these tools. */
-  offerTools(key: string): void {
-    this.toolSet = key;
+  offerTools(tools: ToolDefinition[]): void {
+    this.config = { ...this.config, tools: this.defs.tools.key(tools) };
+  }
+
+  /** The calls from here on have this system prompt. */
+  useSystemPrompt(text: string | undefined): void {
+    if (text) {
+      this.config = { ...this.config, prompt: this.defs.prompts.key(text) };
+    }
   }
 
   // --- Conversation ---
@@ -431,23 +445,30 @@ export class TrajectoryBuilder {
   // --- Result ---
 
   /**
-   * Says which tools each call was offered: `agent.tool_definitions` are the
-   * session's most common ones, everything else is a `$ref`. Returns the key of
-   * the former.
+   * Says what each call was configured with. A session's first system prompt
+   * becomes its first step, and its most common tools are returned, for
+   * `agent.tool_definitions`. Everything else is a `$ref`. Call it last.
    */
-  finishTools(isRoot: boolean): string | undefined {
-    const used = this.steps.filter((step) => this.toolSetOf.has(step));
+  finish(isRoot: boolean): ToolDefinition[] | undefined {
+    const calls = this.steps.filter((step) => this.configOf.has(step));
+    const tools = this.finishTools(calls, isRoot);
+    this.finishPrompts(calls, isRoot);
+    return tools ? this.defs.tools.get(tools) : undefined;
+  }
+
+  private finishTools(calls: Step[], isRoot: boolean): string | undefined {
     // The first calls can come before the first record of the tools.
-    const first = used.map((step) => this.toolSetOf.get(step)).find(Boolean);
+    const recorded = calls.map((step) => this.configOf.get(step)?.tools);
+    const first = recorded.find(Boolean);
+    const keys = recorded.map((key) => key ?? first);
     const counts = new Map<string, number>();
-    const keys = used.map((step) => this.toolSetOf.get(step) ?? first);
     for (const key of keys) {
       if (key) {
         counts.set(key, (counts.get(key) ?? 0) + 1);
       }
     }
     const [common] = [...counts].sort((a, b) => b[1] - a[1])[0] ?? [];
-    used.forEach((step, index) => {
+    calls.forEach((step, index) => {
       const key = keys[index];
       if (key && !(isRoot && key === common)) {
         step.extra!.lmnr!.tool_definitions = { $ref: key };
@@ -456,14 +477,39 @@ export class TrajectoryBuilder {
     return isRoot ? common : undefined;
   }
 
-  /** `tool_definitions` of the root: every set a `$ref` in the session names. */
-  toolDefs(subagents: Trajectory[]): Pick<Trajectory["extra"]["lmnr"], "defs"> {
-    const keys = new Set<string>();
+  private finishPrompts(calls: Step[], isRoot: boolean): void {
+    const own = calls.filter((step) => !step.is_copied_context);
+    const promptOf = (step: Step) => this.configOf.get(step)?.prompt;
+    // Not the most common one, which can change as the session grows.
+    const first = isRoot && own.length > 0 ? promptOf(own[0]) : undefined;
+    for (const step of own) {
+      const key = promptOf(step);
+      if (key && key !== first) {
+        step.extra!.lmnr!.system_prompt = { $ref: key };
+      }
+    }
+    if (first) {
+      const message = this.defs.prompts.get(first);
+      this.steps.unshift({ step_id: 0, source: "system", message });
+      this.steps.forEach((step, index) => {
+        step.step_id = index + 1;
+      });
+    }
+  }
+
+  /** For the root: every value that a `$ref` in the session names. */
+  usedDefs(subagents: Trajectory[]): Pick<Trajectory["extra"]["lmnr"], "defs"> {
+    const tools = new Map<string, ToolDefinition[]>();
+    const prompts = new Map<string, string>();
     const collect = (steps: Step[], nested: Trajectory[]): void => {
-      for (const step of steps) {
-        const ref = step.extra?.lmnr?.tool_definitions?.$ref;
-        if (ref) {
-          keys.add(ref);
+      for (const { extra } of steps) {
+        const toolsRef = extra?.lmnr?.tool_definitions?.$ref;
+        if (toolsRef) {
+          tools.set(toolsRef, this.defs.tools.get(toolsRef));
+        }
+        const promptRef = extra?.lmnr?.system_prompt?.$ref;
+        if (promptRef) {
+          prompts.set(promptRef, this.defs.prompts.get(promptRef));
         }
       }
       for (const { steps, subagent_trajectories } of nested) {
@@ -471,10 +517,10 @@ export class TrajectoryBuilder {
       }
     };
     collect(this.steps, subagents);
-    if (keys.size === 0) {
-      return {};
-    }
-    const definitions = [...keys].map((key) => [key, this.toolSets.get(key)]);
-    return { defs: { tool_definitions: Object.fromEntries(definitions) } };
+    const defs = {
+      ...(prompts.size > 0 && { system_prompts: Object.fromEntries(prompts) }),
+      ...(tools.size > 0 && { tool_definitions: Object.fromEntries(tools) }),
+    };
+    return Object.keys(defs).length > 0 ? { defs } : {};
   }
 }

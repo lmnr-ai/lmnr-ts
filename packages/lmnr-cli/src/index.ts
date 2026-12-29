@@ -379,8 +379,9 @@ turn that started them. An ATIF file becomes a trace per trajectory.
 Pushing again is safe: only new traces are added. Stored ones never change, so
 the turn an agent is still on is left out until it ends.
 
-Files are converted on this machine. System prompts are not sent; prompts, tool
-calls and their results are.
+Files are converted on this machine. Prompts, system prompts, tool calls and
+their results are sent. Claude Code's system prompt also describes your machine
+and memory folder.
 
 Without a path, --from claude-code reads ~/.claude/projects (or
 CLAUDE_CONFIG_DIR) and --from codex reads ~/.codex/sessions (or CODEX_HOME),

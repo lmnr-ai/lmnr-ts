@@ -3,7 +3,8 @@ import {
   type Position,
   SPEC_VERSION,
   TrajectoryBuilder,
-} from "./builder";
+} from "../builder";
+import { Defs } from "../defs";
 import {
   isObject,
   type Json,
@@ -12,8 +13,7 @@ import {
   parseRows,
   str,
   timeOf,
-} from "./json";
-import { ToolSets } from "./tool-sets";
+} from "../json";
 import type {
   Content,
   ConvertedSession,
@@ -21,7 +21,7 @@ import type {
   Step,
   ToolDefinition,
   Trajectory,
-} from "./types";
+} from "../types";
 
 /** `<session>/subagents/agent-<id>.jsonl` and the `.meta.json` beside it. */
 export interface ClaudeCodeSubagent {
@@ -54,6 +54,15 @@ const SYNTHETIC_MODEL = "<synthetic>";
 const roleOf = (row: Json): "user" | "assistant" | undefined =>
   // Other rows can carry a message too, e.g. copies of a request's content.
   row.type === "user" || row.type === "assistant" ? row.type : undefined;
+
+export const isClaudeCodeSession = (rows: Json[]): boolean =>
+  rows.some(
+    (row) =>
+      roleOf(row) &&
+      isObject(row.message) &&
+      str(row.uuid) &&
+      str(row.sessionId),
+  );
 
 const blocksOf = (content: unknown): Json[] => {
   if (typeof content === "string") {
@@ -150,10 +159,10 @@ class Transcript {
   private wasInterrupted = false;
 
   constructor(
-    private readonly toolSets: ToolSets,
+    defs: Defs,
     private readonly isSession: boolean,
   ) {
-    this.builder = new TrajectoryBuilder(toolSets);
+    this.builder = new TrajectoryBuilder(defs);
   }
 
   read(rows: Json[]): void {
@@ -208,6 +217,11 @@ class Transcript {
 
   private readAttachment(attachment: Json, ms: number | undefined): void {
     if (attachment.type === "prompt_snapshot") {
+      if (Array.isArray(attachment.systemPrompt)) {
+        // Joined the way it is in the request.
+        const parts = attachment.systemPrompt.filter(str);
+        this.builder.useSystemPrompt(parts.join("\n\n"));
+      }
       if (Array.isArray(attachment.tools)) {
         this.tools.inline = toolDefinitions(attachment.tools);
         this.offerTools();
@@ -235,7 +249,7 @@ class Transcript {
   private offerTools(): void {
     const tools = [...this.tools.inline, ...this.tools.deferred];
     if (this.tools.inline.length > 0) {
-      this.builder.offerTools(this.toolSets.key(tools));
+      this.builder.offerTools(tools);
     }
   }
 
@@ -411,7 +425,7 @@ const linkSubagents = (
   builder: TrajectoryBuilder,
   subagents: Subagent[],
   sessionId: string,
-  toolSets: ToolSets,
+  defs: Defs,
 ): Trajectory[] => {
   const linked: Trajectory[] = [];
   const callIds = new Set(builder.ownToolCallIds());
@@ -420,18 +434,13 @@ const linkSubagents = (
     if (!callIds.has(agent.toolUseId)) {
       continue;
     }
-    const transcript = new Transcript(toolSets, false);
+    const transcript = new Transcript(defs, false);
     transcript.read(parseRows(agent.text));
     if (transcript.builder.steps.length === 0) {
       continue;
     }
-    const nested = linkSubagents(
-      transcript.builder,
-      others,
-      sessionId,
-      toolSets,
-    );
-    transcript.builder.finishTools(false);
+    const nested = linkSubagents(transcript.builder, others, sessionId, defs);
+    transcript.builder.finish(false);
     const trajectory: Trajectory = {
       schema_version: "ATIF-v1.8",
       session_id: sessionId,
@@ -473,8 +482,8 @@ export const convertClaudeCodeSession = (
     lastOf(rows.filter((row) => str(row.gitBranch)))?.gitBranch,
   );
 
-  const toolSets = new ToolSets();
-  const transcript = new Transcript(toolSets, true);
+  const defs = new Defs();
+  const transcript = new Transcript(defs, true);
   const { builder } = transcript;
   transcript.read(rows);
   // The user going on means that the turn before is over.
@@ -507,9 +516,9 @@ export const convertClaudeCodeSession = (
         : [],
     ),
     sessionId,
-    toolSets,
+    defs,
   );
-  const common = builder.finishTools(true);
+  const tools = builder.finish(true);
   const trajectory: Trajectory = {
     schema_version: "ATIF-v1.8",
     session_id: sessionId,
@@ -518,7 +527,7 @@ export const convertClaudeCodeSession = (
       name: "claude-code",
       version: transcript.version ?? "unknown",
       ...(transcript.model && { model_name: transcript.model }),
-      ...(common && { tool_definitions: toolSets.get(common) }),
+      ...(tools && { tool_definitions: tools }),
     },
     steps: builder.steps,
     ...(linked.length > 0 && { subagent_trajectories: linked }),
@@ -528,7 +537,7 @@ export const convertClaudeCodeSession = (
       lmnr: {
         spec_version: SPEC_VERSION,
         producer,
-        ...builder.toolDefs(linked),
+        ...builder.usedDefs(linked),
       },
     },
   };

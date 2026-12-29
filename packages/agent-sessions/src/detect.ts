@@ -1,8 +1,16 @@
-import { isObject, parseRows, str } from "./json";
+import { isClaudeCodeSession } from "./claude-code/convert";
+import { isCodexSession } from "./codex/convert";
+import { type Json, parseRows } from "./json";
+import type { AgentName, SessionFormat } from "./types";
 
-export type SessionFormat = "atif" | "claude-code" | "codex";
-
+/** Whether the first rows of a file are a session of the agent. */
+const SIGNATURES: Record<AgentName, (rows: Json[]) => boolean> = {
+  codex: isCodexSession,
+  "claude-code": isClaudeCodeSession,
+};
 const ATIF_VERSION = /"schema_version"\s*:\s*"ATIF-v\d/;
+
+export const AGENT_NAMES = Object.keys(SIGNATURES).sort() as AgentName[];
 
 /**
  * What a file holds, from its first part (a few hundred kilobytes are enough).
@@ -11,18 +19,6 @@ const ATIF_VERSION = /"schema_version"\s*:\s*"ATIF-v\d/;
 export const detectFormat = (head: string): SessionFormat | undefined => {
   const rows = parseRows(head);
   // Agents' rows first: a session can quote an ATIF file.
-  if (rows[0]?.type === "session_meta" && isObject(rows[0].payload)) {
-    return "codex";
-  }
-  const isClaudeRow = rows.some(
-    (row) =>
-      (row.type === "user" || row.type === "assistant") &&
-      isObject(row.message) &&
-      str(row.uuid) &&
-      str(row.sessionId),
-  );
-  if (isClaudeRow) {
-    return "claude-code";
-  }
-  return ATIF_VERSION.test(head) ? "atif" : undefined;
+  const agent = AGENT_NAMES.find((name) => SIGNATURES[name](rows));
+  return agent ?? (ATIF_VERSION.test(head) ? "atif" : undefined);
 };

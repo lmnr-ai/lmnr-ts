@@ -4,7 +4,8 @@ import {
   SPEC_VERSION,
   TrajectoryBuilder,
   textOf,
-} from "./builder";
+} from "../builder";
+import { Defs } from "../defs";
 import {
   isObject,
   type Json,
@@ -14,8 +15,7 @@ import {
   parseRows,
   str,
   timeOf,
-} from "./json";
-import { ToolSets } from "./tool-sets";
+} from "../json";
 import type {
   Content,
   ConvertedSession,
@@ -24,7 +24,7 @@ import type {
   Step,
   ToolDefinition,
   Trajectory,
-} from "./types";
+} from "../types";
 
 /** `~/.codex/sessions/<date>/rollout-<time>-<rollout id>.jsonl` */
 export interface CodexRollout {
@@ -230,7 +230,7 @@ const replacementMessages = (items: unknown[]): LmnrMessage[] => {
     const call = callOf(item);
     if (call) {
       // Reuses the builder's shapes for the call.
-      const builder = new TrajectoryBuilder(new ToolSets());
+      const builder = new TrajectoryBuilder(new Defs());
       const step = builder.call(undefined, undefined);
       builder.addToolCall(step, call, undefined);
       messages.push({
@@ -290,10 +290,11 @@ class Thread {
 
   constructor(
     private readonly rollout: Rollout,
-    private readonly toolSets: ToolSets,
+    defs: Defs,
     private readonly isSession: boolean,
   ) {
-    this.builder = new TrajectoryBuilder(toolSets);
+    this.builder = new TrajectoryBuilder(defs);
+    this.builder.useSystemPrompt(str(rollout.meta.base_instructions?.text));
     this.provider = str(rollout.meta.model_provider) ?? "openai";
   }
 
@@ -560,7 +561,7 @@ class Thread {
       this.tools.set(tool.function.name, tool);
     }
     if (this.tools.size > 0) {
-      this.builder.offerTools(this.toolSets.key([...this.tools.values()]));
+      this.builder.offerTools([...this.tools.values()]);
     }
   }
 }
@@ -591,6 +592,9 @@ const copiedRows = (meta: Json, rows: Json[]): number => {
   );
   return own < 0 ? rows.length : own;
 };
+
+export const isCodexSession = ([first]: Json[]): boolean =>
+  first?.type === "session_meta" && isObject(first.payload);
 
 /** What the first line says, or `undefined` when it is no rollout. */
 export const readCodexRolloutInfo = (
@@ -654,7 +658,7 @@ const linkSubagents = (
   threadId: string,
   sessionId: string,
   rollouts: Rollout[],
-  toolSets: ToolSets,
+  defs: Defs,
   linked: Set<string>,
 ): Trajectory[] => {
   const trajectories: Trajectory[] = [];
@@ -675,7 +679,7 @@ const linkSubagents = (
       continue;
     }
     linked.add(child.meta.id);
-    const sub = new Thread(child, toolSets, false);
+    const sub = new Thread(child, defs, false);
     sub.read(baseRows(child, rollouts));
     if (sub.builder.steps.length === 0) {
       continue;
@@ -685,10 +689,10 @@ const linkSubagents = (
       child.meta.id,
       sessionId,
       rollouts,
-      toolSets,
+      defs,
       linked,
     );
-    sub.builder.finishTools(false);
+    sub.builder.finish(false);
     const { meta } = child;
     const agentPath = agentPathOf(meta);
     const trajectory: Trajectory = {
@@ -734,8 +738,8 @@ export const convertCodexSession = (
   const cwd = str(meta.cwd);
   const branch = str(meta.git?.branch);
 
-  const toolSets = new ToolSets();
-  const thread = new Thread(rollout, toolSets, true);
+  const defs = new Defs();
+  const thread = new Thread(rollout, defs, true);
   const { builder } = thread;
   thread.read(baseRows(rollout, rollouts));
   // A turn that started means that the one before is over.
@@ -759,10 +763,10 @@ export const convertCodexSession = (
     sessionId,
     sessionId,
     rollouts,
-    toolSets,
+    defs,
     new Set([sessionId]),
   );
-  const common = builder.finishTools(true);
+  const tools = builder.finish(true);
   const trajectory: Trajectory = {
     schema_version: "ATIF-v1.8",
     session_id: sessionId,
@@ -771,7 +775,7 @@ export const convertCodexSession = (
       name: "codex",
       version: str(meta.cli_version) ?? "unknown",
       ...(thread.model && { model_name: thread.model }),
-      ...(common && { tool_definitions: toolSets.get(common) }),
+      ...(tools && { tool_definitions: tools }),
     },
     steps: builder.steps,
     ...(linked.length > 0 && { subagent_trajectories: linked }),
@@ -781,7 +785,7 @@ export const convertCodexSession = (
       lmnr: {
         spec_version: SPEC_VERSION,
         producer,
-        ...builder.toolDefs(linked),
+        ...builder.usedDefs(linked),
       },
     },
   };

@@ -3,12 +3,8 @@ import { basename } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import {
-  type ConvertedSession,
-  convertClaudeCodeSession,
-  convertCodexSession,
-  type SessionFormat,
-} from "@lmnr-ai/agent-sessions";
+import type { ConvertedSession, SessionFormat } from "@lmnr-ai/agent-sessions";
+import { openAgents, readText } from "@lmnr-ai/agent-sessions/node";
 import {
   LaminarApiError,
   type LaminarClient,
@@ -29,14 +25,7 @@ import { initializeLogger } from "../../utils/logger";
 import { emitErr, outputJson, printData } from "../../utils/output";
 import { renderTable } from "../../utils/table";
 import { parseSince } from "./since";
-import {
-  agentFolder,
-  CodexRollouts,
-  findSources,
-  readClaudeSubagents,
-  readText,
-  type Source,
-} from "./sources";
+import { type Agents, findSources, type Source } from "./sources";
 
 const logger = initializeLogger();
 
@@ -74,29 +63,26 @@ interface Plan {
   error?: string;
 }
 
-const convert = (source: Source, rollouts: CodexRollouts): ConvertedSession => {
-  const options = {
-    producer: { name: "lmnr-cli", version },
-    mayGrow: Date.now() - source.modifiedMs < IDLE_MS,
-  };
-  return source.format === "codex"
-    ? convertCodexSession(rollouts.read(source.path), options)
-    : convertClaudeCodeSession(
-        {
-          text: readText(source.path),
-          subagents: readClaudeSubagents(source.path),
-        },
-        options,
-      );
-};
+/** The session as a trajectory. An ATIF file is one already, sent as it is. */
+const convert = (
+  { format, file }: Source,
+  agents: Agents,
+): ConvertedSession | undefined =>
+  format === "atif"
+    ? undefined
+    : agents[format].convert(file, {
+        producer: { name: "lmnr-cli", version },
+        mayGrow: Date.now() - file.modifiedMs < IDLE_MS,
+      });
 
 /** Converts a session only to say what is in it: all of them may not fit. */
-const planOf = (source: Source, rollouts: CodexRollouts): Plan => {
-  if (source.format === "atif") {
-    return { source };
-  }
+const planOf = (source: Source, agents: Agents): Plan => {
   try {
-    const { trajectory: _, ...session } = convert(source, rollouts);
+    const converted = convert(source, agents);
+    if (!converted) {
+      return { source };
+    }
+    const { trajectory: _, ...session } = converted;
     return { source, session };
   } catch (error) {
     return { source, error: errorMessage(error) };
@@ -110,12 +96,16 @@ const isReady = ({ session, error }: Plan): boolean =>
 const countOf = (count: number, noun: string): string =>
   `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-const readSources = (paths: string[], opts: TrajectoryPushOpts) => {
+const readSources = (
+  paths: string[],
+  agents: Agents,
+  opts: TrajectoryPushOpts,
+) => {
   if (paths.length > 0) {
     if (opts.since !== undefined) {
       throw invalidTrajectorySource("--since can't be used with a path");
     }
-    return findSources(paths, { from: opts.from });
+    return findSources(paths, agents, { from: opts.from });
   }
   if (!opts.from || opts.from === "atif") {
     throw invalidTrajectorySource(
@@ -131,11 +121,11 @@ const readSources = (paths: string[], opts: TrajectoryPushOpts) => {
       `Invalid --since "${opts.since}". Use an age like 12h, 7d or 2w, or a date`,
     );
   }
-  const folder = agentFolder(opts.from);
+  const folder = agents[opts.from].folder();
   if (!existsSync(folder)) {
     throw invalidTrajectorySource(`No ${opts.from} sessions in ${folder}`);
   }
-  return findSources([folder], { from: opts.from, sinceMs });
+  return findSources([folder], agents, { from: opts.from, sinceMs });
 };
 
 /** Sessions by the directory the agent ran in. */
@@ -178,7 +168,8 @@ const confirm = async (
   const summary =
     `${countOf(plans.length, "session")} with ${countOf(turns, "turn")} ` +
     `since ${opts.since ?? `${DEFAULT_SINCE} ago`}, from:\n` +
-    `${describeRepos(plans)}\nto project ${await describeProject(opts)}`;
+    `${describeRepos(plans)}\nto project ${await describeProject(opts)}, ` +
+    "with prompts, system prompts, tool calls and their results";
   if (!process.stdin.isTTY) {
     throw confirmationRequired(
       `This would push ${summary}\nPass --yes to push them, or name the ` +
@@ -229,7 +220,7 @@ interface Item {
 /** Sends the trajectories in batches, one session in memory at a time. */
 const push = async (
   plans: Plan[],
-  rollouts: CodexRollouts,
+  agents: Agents,
   opts: GlobalOpts,
 ): Promise<Outcome[]> => {
   const outcomes: Outcome[] = [];
@@ -238,8 +229,8 @@ const push = async (
   /** Why the server takes no more of them, e.g. a data limit. */
   let refusal: string | undefined;
 
-  const fail = ({ path, format }: Source, error: string): void => {
-    outcomes.push({ path, format, status: "failed", error });
+  const fail = ({ file, format }: Source, error: string): void => {
+    outcomes.push({ path: file.path, format, status: "failed", error });
   };
   const send = async (): Promise<void> => {
     const items = batch;
@@ -260,8 +251,8 @@ const push = async (
         opts,
       );
       for (const { index, ...result } of results) {
-        const { path, format } = items[index].source;
-        outcomes.push({ path, format, ...result });
+        const { file, format } = items[index].source;
+        outcomes.push({ path: file.path, format, ...result });
       }
     } catch (error) {
       if (error instanceof LaminarApiError && !canRetry(error)) {
@@ -284,10 +275,8 @@ const push = async (
   for (const { source } of plans) {
     let trajectory: unknown;
     try {
-      trajectory =
-        source.format === "atif"
-          ? readText(source.path)
-          : convert(source, rollouts).trajectory;
+      const session = convert(source, agents);
+      trajectory = session ? session.trajectory : readText(source.file.path);
     } catch (error) {
       done += 1;
       fail(source, errorMessage(error));
@@ -312,7 +301,8 @@ const push = async (
 
 /** What a dry run reports for a file. */
 const readyOutcomes = ({ source, session }: Plan): Outcome[] => {
-  const { path, format } = source;
+  const { format } = source;
+  const { path } = source.file;
   return session
     ? session.turns.map((turn) => ({
         path,
@@ -326,7 +316,8 @@ const readyOutcomes = ({ source, session }: Plan): Outcome[] => {
 
 /** What a file holds that can't be pushed, or not yet. */
 const leftOut = ({ source, session, error }: Plan): Outcome[] => {
-  const { path, format } = source;
+  const { format } = source;
+  const { path } = source.file;
   if (error) {
     return [{ path, format, status: "failed", error }];
   }
@@ -365,8 +356,8 @@ const summarize = (outcomes: Outcome[]): string =>
 
 const printOutcomes = (outcomes: Outcome[], plans: Plan[]): void => {
   const rows = plans.flatMap(({ source, session }) => {
-    const own = outcomes.filter(({ path }) => path === source.path);
-    const name = session?.sessionId ?? basename(source.path);
+    const own = outcomes.filter(({ path }) => path === source.file.path);
+    const name = session?.sessionId ?? basename(source.file.path);
     const where = session?.cwd ? basename(session.cwd) : "";
     return own.length > 0 ? [[name, source.format, where, summarize(own)]] : [];
   });
@@ -393,9 +384,9 @@ export const handleTrajectoryPush = async (
   opts: TrajectoryPushOpts,
 ): Promise<void> => {
   const isAgentFolder = paths.length === 0;
-  const { sources, unrecognized } = readSources(paths, opts);
-  const rollouts = new CodexRollouts();
-  const plans = sources.map((source) => planOf(source, rollouts));
+  const agents = openAgents();
+  const { sources, unrecognized } = readSources(paths, agents, opts);
+  const plans = sources.map((source) => planOf(source, agents));
   const ready = plans.filter(isReady);
 
   let sent: Outcome[] = [];
@@ -406,7 +397,7 @@ export const handleTrajectoryPush = async (
       logger.info("Nothing was pushed");
       return;
     }
-    sent = await push(ready, rollouts, opts);
+    sent = await push(ready, agents, opts);
   }
   const outcomes = [...sent, ...plans.flatMap(leftOut)];
   const failures = outcomes.filter(({ status }) => FAILURES.includes(status));

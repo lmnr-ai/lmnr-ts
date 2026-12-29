@@ -84,9 +84,13 @@ class Session {
 
   tools(second: number, names: string[]): void {
     const tools = names.map((name) => ({ name, input_schema: {} }));
+    this.snapshot(second, { tools });
+  }
+
+  snapshot(second: number, values: Row): void {
     this.add(second, {
       type: "attachment",
-      attachment: { type: "prompt_snapshot", tools },
+      attachment: { type: "prompt_snapshot", ...values },
     });
   }
 }
@@ -363,6 +367,62 @@ describe("convertClaudeCodeSession", () => {
     expect(agentSteps(explore)[0].extra?.lmnr?.tool_definitions).toEqual({
       $ref: Object.keys(defs)[0],
     });
+  });
+
+  it("has the system prompt first, and on calls that had another", () => {
+    const session = new Session();
+    session.snapshot(0, { systemPrompt: ["You are Claude", "# Memory"] });
+    session.user(0, "Look around");
+    session.assistant(1, "m1", call("t1", "Agent"));
+    session.result(2, "t1", "Found it");
+    session.assistant(3, "m2", text("Done"));
+    const before = trajectoryOf(convert(session));
+    expect(before.steps[0]).toEqual({
+      step_id: 1,
+      source: "system",
+      message: "You are Claude\n\n# Memory",
+    });
+    expect(before.extra.lmnr.defs).toBeUndefined();
+
+    // Resumed after an update, for longer than before it.
+    session.snapshot(100, { systemPrompt: ["You are Claude 2"] });
+    for (const second of [100, 200, 300]) {
+      session.user(second, "And now?");
+      session.assistant(second + 1, `m${second}`, text("Same"));
+    }
+    const agent = new Session("session-1", "a");
+    agent.snapshot(1, { systemPrompt: ["You explore"] });
+    agent.user(1, "Your task", { isSidechain: true });
+    agent.assistant(2, "a1", text("Found it"));
+    const subagent = {
+      agentId: "a",
+      text: jsonl(agent.rows),
+      meta: { toolUseId: "t1" },
+    };
+    const result = convert(session, { subagents: [subagent] });
+    expect(result.turns.map((turn) => turn.prompt)[0]).toBe("Look around");
+    const trajectory = trajectoryOf(result);
+    // The first turn, already stored, is still the same.
+    expect(trajectory.steps[0]).toEqual(before.steps[0]);
+    expect(trajectory.steps.map((step) => step.step_id)).toEqual(
+      trajectory.steps.map((_, index) => index + 1),
+    );
+    const prompts = trajectory.extra.lmnr.defs?.system_prompts ?? {};
+    const promptsOf = ({ steps }: typeof trajectory) =>
+      steps
+        .filter((step) => step.source === "agent")
+        .map((step) => prompts[step.extra?.lmnr?.system_prompt?.$ref ?? ""]);
+    const updated = "You are Claude 2";
+    expect(promptsOf(trajectory)).toEqual([
+      undefined,
+      undefined,
+      updated,
+      updated,
+      updated,
+    ]);
+    expect(promptsOf(trajectory.subagent_trajectories![0])).toEqual([
+      "You explore",
+    ]);
   });
 
   it("keeps a request that failed, not Claude Code's own notices", () => {

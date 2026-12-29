@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { convertCodexSession, readCodexRolloutInfo } from "../src";
+import { convertCodexSession } from "../src";
+import { readCodexRolloutInfo } from "../src/codex/convert";
 import { lastOf } from "../src/json";
 import {
   agentSteps,
@@ -303,6 +304,19 @@ describe("convertCodexSession", () => {
     ]);
     expect(turnIds(read)).toEqual([]);
     expect(() => convert(child)).toThrow("subagent of session thread-1");
+  });
+
+  it("has the system prompt first, not other instructions", () => {
+    const base_instructions = { text: "You are Codex, an agent" };
+    const rollout = new Rollout("thread-1", { base_instructions });
+    rollout.rows.push(...twoTurns().rows.slice(1));
+    const { steps } = trajectoryOf(convert(rollout));
+    expect(steps[0]).toEqual({
+      step_id: 1,
+      source: "system",
+      message: "You are Codex, an agent",
+    });
+    expect(steps.slice(1).some((step) => step.source === "system")).toBe(false);
   });
 
   it("reads a fork's history from the rollout it names", () => {

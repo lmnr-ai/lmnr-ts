@@ -1,3 +1,7 @@
+/** A coding agent whose sessions can be converted. */
+export type AgentName = "claude-code" | "codex";
+export type SessionFormat = "atif" | AgentName;
+
 /** The parts of ATIF v1.8 and lmnr-atif (`spec/lmnr-atif`) that are written. */
 
 export interface TextPart {
@@ -68,6 +72,7 @@ export interface Step {
       response_id?: string;
       status?: "error";
       error?: { type: string; message: string };
+      system_prompt?: Ref;
       tool_definitions?: Ref;
       input_messages?: LmnrMessage[];
     };
@@ -100,7 +105,10 @@ export interface Trajectory {
     lmnr: {
       spec_version: string;
       producer?: Producer;
-      defs?: { tool_definitions: Record<string, ToolDefinition[]> };
+      defs?: {
+        system_prompts?: Record<string, string>;
+        tool_definitions?: Record<string, ToolDefinition[]>;
+      };
     };
     [key: string]: unknown;
   };

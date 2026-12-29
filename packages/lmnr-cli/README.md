@@ -162,7 +162,7 @@ lmnr-cli trajectory push --from claude-code --dry-run     # What the last 7 days
 lmnr-cli trajectory push --from codex --since 30d         # Asks before it pushes
 ```
 
-A coding agent's session becomes a trace per turn, all in one Laminar session. An ATIF file becomes a trace per trajectory. Pushing again only adds new traces. Prompts, tool calls and their results are sent; system prompts are not.
+A coding agent's session becomes a trace per turn, all in one Laminar session. An ATIF file becomes a trace per trajectory. Pushing again only adds new traces. Prompts, system prompts, tool calls and their results are sent. Claude Code's system prompt also describes your machine and memory folder.
 
 ### `eval run` - Harbor evals
 
