@@ -49,15 +49,20 @@ describe("signal update CLI integration — with mock server", () => {
     id: SIGNAL_ID,
     name,
     prompt: "Detect refund asks",
-    structuredOutput: {},
+    fields: { reason: { type: "string" } },
     trigger: { type: "rootSpanFinished" },
     filters: [],
-    mode: "realtime",
     sampleRate: null,
     disabled: false,
+    llmProfileId: null,
+    llmProfileName: null,
+    model: null,
   });
 
-  const runCli = async (args: string[]): Promise<CliResult> => {
+  const runCli = async (
+    args: string[],
+    { json = true, logLevel = "silent" } = {},
+  ): Promise<CliResult> => {
     try {
       const { stdout, stderr } = await exec(
         "npx",
@@ -65,7 +70,7 @@ describe("signal update CLI integration — with mock server", () => {
           "tsx",
           CLI_PATH,
           ...args,
-          "--json",
+          ...(json ? ["--json"] : []),
           "--project-id",
           "fake-project",
           "--base-url",
@@ -77,7 +82,7 @@ describe("signal update CLI integration — with mock server", () => {
           cwd: path.resolve(__dirname, "../.."),
           env: {
             ...process.env,
-            LMNR_LOG_LEVEL: "silent",
+            LMNR_LOG_LEVEL: logLevel,
             XDG_CONFIG_HOME: credsDir,
           },
         },
@@ -103,9 +108,21 @@ describe("signal update CLI integration — with mock server", () => {
         requests.push({ method: req.method, url: req.url, body });
         res.setHeader("Content-Type", "application/json");
 
-        if (req.method === "GET" && req.url?.startsWith("/v1/cli/signals?")) {
+        if (
+          req.method === "GET" &&
+          /^\/v1\/cli\/signals(\?|$)/.test(req.url ?? "")
+        ) {
           res.writeHead(200);
           res.end(JSON.stringify({ signals: [signal("Refund requests")] }));
+        } else if (
+          req.method === "GET" &&
+          req.url === `/v1/cli/signals/${SIGNAL_ID}`
+        ) {
+          res.writeHead(200);
+          res.end(JSON.stringify(signal("Refund requests")));
+        } else if (req.method === "POST" && req.url === "/v1/cli/signals") {
+          res.writeHead(201);
+          res.end(JSON.stringify(signal("Refund requests")));
         } else if (
           req.method === "PATCH" &&
           req.url === `/v1/cli/signals/${SIGNAL_ID}`
@@ -203,6 +220,58 @@ describe("signal update CLI integration — with mock server", () => {
     expect(JSON.parse(stdout.trim()).error).toContain(
       'A signal named "Taken" already exists',
     );
+  });
+
+  it("list prints a table that is wider than the terminal", async () => {
+    const { stderr, exitCode } = await runCli(["signal", "list"], {
+      json: false,
+      logLevel: "info",
+    });
+
+    expect(exitCode).toBe(0);
+    expect(stderr).toContain("Refund");
+    expect(stderr).not.toMatch(/mode/i);
+  });
+
+  it("create warns about --mode on stderr and doesn't send it", async () => {
+    const { stdout, stderr, exitCode } = await runCli(
+      [
+        "signal",
+        "create",
+        "Refund requests",
+        "--prompt",
+        "Detect refund asks",
+        "--schema",
+        '{"fields":{"reason":{"type":"string"}}}',
+        "--mode",
+        "realtime",
+      ],
+      { logLevel: "info" },
+    );
+
+    expect(exitCode).toBe(0);
+    expect(JSON.parse(stdout.trim()).id).toBe(SIGNAL_ID);
+    expect(stderr).toContain("`--mode` is deprecated and ignored");
+    const post = requests.find((r) => r.method === "POST");
+    expect(JSON.parse(post?.body ?? "{}")).toEqual({
+      name: "Refund requests",
+      prompt: "Detect refund asks",
+      fields: { reason: { type: "string" } },
+    });
+  });
+
+  it("update with only --mode succeeds without changing the signal", async () => {
+    const { stdout, exitCode } = await runCli([
+      "signal",
+      "update",
+      SIGNAL_ID,
+      "--mode",
+      "batch",
+    ]);
+
+    expect(exitCode).toBe(0);
+    expect(JSON.parse(stdout.trim()).id).toBe(SIGNAL_ID);
+    expect(requests.map((r) => r.method)).toEqual(["GET"]);
   });
 
   it("backfill resolves the name and posts the positional ids", async () => {

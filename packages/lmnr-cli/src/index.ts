@@ -348,8 +348,12 @@ Examples:
     )
     .option("--json", "Output structured JSON to stdout");
 
+  // Hidden: servers no longer have the setting. Scripts that pass it keep working.
+  const deprecatedModeOption = () =>
+    new Option("--mode <mode>", "[deprecated] Has no effect").hideHelp();
+
   const TRIGGER_HELP = `
-Three separate things decide when a signal runs:
+Two separate things decide when a signal runs:
 
   --trigger   WHEN it is evaluated (one choice):
                 root-span-finished   the trace's root span finished (default)
@@ -362,10 +366,8 @@ Three separate things decide when a signal runs:
               Properties of the whole trace:
                 total_token_count  eq|ne|gt|gte|lt|lte  <number>
                 status             eq | ne              error | success
-                span_names         eq (include) | ne (do not include)  <name>
+                span_names, tags   includes | not_includes  ["<name>", ...]
               No filters means it runs on every trace it fires for.
-
-  --mode      HOW it runs: batch or realtime. Omitted → realtime.
 
 Note --span-name (the TRIGGER, matched in the firing batch) and the span_names
 FILTER (matched anywhere in the trace) are different things.
@@ -379,7 +381,7 @@ FILTER (matched anywhere in the trace) are different things.
 
   signalCmd
     .command("get")
-    .description("Show one signal with its trigger, filters, and mode")
+    .description("Show one signal with its fields, trigger, and filters")
     .argument("<signal>", "Signal id or name")
     .action(withProjectClient(handleSignalGet));
 
@@ -411,9 +413,9 @@ Examples:
     )
     .requiredOption(
       "--schema <json>",
-      "Payload schema as JSON: " +
-        '\'{"properties":{"<field>":{"type":"string|number|boolean",' +
-        '"description":"...","enum":["..."]}}}\'',
+      "Payload fields as JSON: " +
+        '\'{"fields":{"<name>":{"type":"string|number|boolean|enum|score",' +
+        '"description":"...","options":[...]}}}\'. See Fields below.',
     )
     .option(
       "--trigger <kind>",
@@ -434,7 +436,7 @@ Examples:
         "Omitted → the default >1000 tokens",
       collectFlag,
     )
-    .option("--mode <mode>", "batch | realtime. Omitted → realtime")
+    .addOption(deprecatedModeOption())
     .option(
       "--sample-rate <percent>",
       "Evaluate only this percent of matching traces (1-95). Omitted → no sampling",
@@ -458,10 +460,6 @@ Examples:
 Creates a Signal exactly as the UI's "Create signal" flow does, including the
 auto-created critical-severity alert subscribed to your email.
 
-Payload schema rules (identical to the UI):
-  - field names must be identifiers: ^[a-zA-Z_][a-zA-Z0-9_]*$
-  - field types: "string", "number", "boolean" (enum: "string" + "enum": [...])
-  - every field is required
 ${TRIGGER_HELP}
 LLM profile (self-hosted only):
   --llm-profile-id <id> and --model <name> together pick a workspace LLM
@@ -469,23 +467,41 @@ LLM profile (self-hosted only):
   self-hosted deployments and REJECTED on Laminar Cloud. Discover profile ids
   with \`lmnr-cli llm-profile list\`.
 
+Fields:
+  Each field is keyed by its name in "fields", and every field is filled in.
+  Names are identifiers, or dotted paths of them (metadata.reason).
+  Types: string, number, boolean, enum, score. Enum and score fields need
+  "options"; a boolean's are optional and say what an answer means.
+    { "type": "boolean", "options": [{ "value": true,
+      "description": "Asked for a human" }] }
+    { "type": "enum", "options": [{ "value": "low" }, { "value": "high",
+      "description": "Blocks the user" }] }
+    { "type": "score", "options": [{ "description": "Ignores it" },
+      { "description": "Follows it" }] }      # worth 0, 1, … in order
+  "signal get --json" prints them under "fields".
+
 Examples:
   $ lmnr-cli signal create "Refund requests" \\
       --prompt "Detect when the user asks for a refund. Extract the reason." \\
-      --schema '{"properties":{"reason":{"type":"string","description":"Refund reason"}}}'
+      --schema '{"fields":{"reason":{"type":"string","description":"Refund reason"}}}'
 
   $ lmnr-cli signal create "Agent failures" \\
       --prompt "Find failures. Rate severity." \\
-      --schema '{"properties":{"sev":{"type":"string","enum":["low","high"],\
-"description":"Severity"}}}' \\
+      --schema '{"fields":{"sev":{"type":"enum",\
+"options":[{"value":"low"},{"value":"high"}],"description":"Severity"}}}' \\
       --trigger span-name --span-name agent.run \\
       --filter '{"column":"status","operator":"eq","value":"error"}' \\
-      --mode realtime --sample-rate 25 --json
+      --sample-rate 25 --json
 
   $ lmnr-cli signal create "Refund requests" \\
       --prompt "Detect refund asks." \\
-      --schema '{"properties":{"reason":{"type":"string","description":"Refund reason"}}}' \\
+      --schema '{"fields":{"reason":{"type":"string","description":"Refund reason"}}}' \\
       --llm-profile-id 3f6c9f1e-8f4b-4b0e-9d3a-2f4f4a6d8b11 --model gpt-4o
+
+  $ lmnr-cli signal create "Frustrated users" \\
+      --prompt "Was the user frustrated?" \\
+      --schema '{"fields":{"frustrated":{"type":"boolean",\
+"description":"User was frustrated"}}}'
 `,
     );
 
@@ -500,7 +516,7 @@ Examples:
     .option("--prompt <prompt>", "Replace the LLM instruction")
     .option(
       "--schema <json>",
-      "Replace the payload schema (same shape as create)",
+      "Replace the payload fields (same shape as create)",
     )
     .option(
       "--trigger <kind>",
@@ -522,7 +538,7 @@ Examples:
       "--no-filters",
       "Clear all filters (run on every trace it fires for)",
     )
-    .option("--mode <mode>", "batch | realtime")
+    .addOption(deprecatedModeOption())
     .option("--sample-rate <percent>", "Set the sampling percent (1-95)")
     .option("--no-sampling", "Clear sampling (evaluate every matching trace)")
     .option("--disabled", "Deactivate the signal")
@@ -543,8 +559,8 @@ Examples:
       `
 This is a PARTIAL update: any flag you omit keeps its stored value, so changing
 the prompt will not clear sampling, reactivate a disabled signal, or alter when
-it fires. --trigger, --filter, and --mode are independent — changing one leaves
-the other two alone. --filter REPLACES the whole filter set. --llm-profile-id
+it fires. --trigger and --filter are independent — changing one leaves the
+other alone. --filter REPLACES the whole filter set. --llm-profile-id
 and --model must be passed together to re-route the signal (self-hosted only).
 --name renames in place: the id, events, clusters, and alerts are kept.
 ${TRIGGER_HELP}
@@ -560,7 +576,6 @@ Examples:
   $ lmnr-cli signal update "Refund requests" --no-filters
   $ lmnr-cli signal update "Refund requests" \\
       --llm-profile-id 3f6c9f1e-8f4b-4b0e-9d3a-2f4f4a6d8b11 --model gpt-4o-mini
-  $ lmnr-cli signal update "Refund requests" --mode realtime
   $ lmnr-cli signal update "Refund requests" \\
       --trigger span-name --span-name agent.run --span-name worker.step
 `,
