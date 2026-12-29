@@ -191,6 +191,13 @@ describe("convertCodexSession", () => {
     expect(turnIds(trajectoryOf(result))).toEqual(["turn-1", "turn-2"]);
     expect(convert(rollout).turns).toHaveLength(3);
     rollout.event(202, "turn_aborted", { turn_id: "turn-3" });
+    // One that has no answer yet says nothing about the one before it.
+    const next = twoTurns();
+    next.start(200, "turn-3");
+    next.user(200, "Go on");
+    const started = convert(next, { mayGrow: true });
+    expect(started.unfinishedTurn).toBe(false);
+    expect(started.turns).toHaveLength(2);
     expect(convert(rollout, { mayGrow: true }).turns).toHaveLength(3);
   });
 
@@ -339,6 +346,8 @@ describe("convertCodexSession", () => {
     rollout.output(4, "c1", '{"output":"a.txt","metadata":{"exit_code":1}}');
     const usage = { input_tokens: 50, output_tokens: 5 };
     rollout.event(4, "token_count", { info: { last_token_usage: usage } });
+    // The model has the result but hasn't answered.
+    expect(convert(rollout, { mayGrow: true }).unfinishedTurn).toBe(true);
     rollout.answer(5, "One file");
     user(9, "Thanks");
     rollout.answer(10, "Sure");

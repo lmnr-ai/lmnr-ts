@@ -100,6 +100,18 @@ const isSubagent = (path: string, format: SessionFormat): boolean =>
     ? basename(path).startsWith("agent-")
     : format === "codex" && codexInfo(path)?.parentThreadId !== undefined;
 
+/**
+ * The format of a file found in a directory. One that can't be read must not
+ * stop the others; only Codex compresses, so that one is still reported.
+ */
+const formatOf = (path: string): SessionFormat | undefined => {
+  try {
+    return detectFormat(readHead(path, HEAD_BYTES));
+  } catch {
+    return isCompressed(path) ? "codex" : undefined;
+  }
+};
+
 function* walk(directory: string): Generator<string> {
   const entries = readdirSync(directory, { withFileTypes: true }).sort(
     (a: Dirent, b: Dirent) => (a.name < b.name ? -1 : 1),
@@ -149,7 +161,7 @@ export const findSources = (
       if (sinceMs !== undefined && modifiedMs < sinceMs) {
         continue;
       }
-      const format = detectFormat(readHead(file, HEAD_BYTES));
+      const format = formatOf(file);
       if (!format || (from && format !== from)) {
         unrecognized += 1;
       } else if (!isSubagent(file, format)) {
@@ -193,8 +205,14 @@ const parseMeta = (path: string): unknown => {
   }
 };
 
-const codexInfo = (path: string): CodexRolloutInfo | undefined =>
-  readCodexRolloutInfo(readHead(path, "line"));
+const codexInfo = (path: string): CodexRolloutInfo | undefined => {
+  try {
+    return readCodexRolloutInfo(readHead(path, "line"));
+  } catch {
+    // Pushing it says what is wrong with it.
+    return undefined;
+  }
+};
 
 /** `rollout-<time>-<rollout id>.jsonl` */
 const rolloutIdOf = (path: string): string | undefined =>

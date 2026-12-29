@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -131,14 +132,10 @@ const readSources = (paths: string[], opts: TrajectoryPushOpts) => {
     );
   }
   const folder = agentFolder(opts.from);
-  try {
-    return findSources([folder], { from: opts.from, sinceMs });
-  } catch (error) {
-    throw Object.assign(
-      invalidTrajectorySource(`No ${opts.from} sessions in ${folder}`),
-      { cause: error },
-    );
+  if (!existsSync(folder)) {
+    throw invalidTrajectorySource(`No ${opts.from} sessions in ${folder}`);
   }
+  return findSources([folder], { from: opts.from, sinceMs });
 };
 
 /** Sessions by the directory the agent ran in. */

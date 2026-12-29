@@ -322,7 +322,8 @@ class Thread {
     const last = lastOf(
       this.builder.steps.filter((step) => step.source !== "system"),
     );
-    return last?.source === "agent" && !this.builder.hasOpenToolCall(last);
+    // After a tool's result the model still has to answer.
+    return last?.source === "agent" && !last.tool_calls;
   }
 
   private closeCall(): void {
@@ -737,9 +738,13 @@ export const convertCodexSession = (
   const thread = new Thread(rollout, toolSets, true);
   const { builder } = thread;
   thread.read(baseRows(rollout, rollouts));
-  builder.dropUnansweredTurn();
+  // A turn that started means that the one before is over.
+  const wentOn = builder.dropUnansweredTurn();
   const unfinishedTurn =
-    mayGrow && builder.sessionTurns().length > 0 && !thread.isFinished();
+    mayGrow &&
+    !wentOn &&
+    builder.sessionTurns().length > 0 &&
+    !thread.isFinished();
   if (unfinishedTurn) {
     builder.dropLastTurn();
   }
