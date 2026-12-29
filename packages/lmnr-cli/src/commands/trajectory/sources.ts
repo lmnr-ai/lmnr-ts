@@ -311,6 +311,9 @@ export class CodexRollouts {
           const info = readCodexRolloutInfo(readHead(path, "line"));
           if (info) {
             index.push({ path, rolloutId: rolloutIdOf(path), info });
+          } else if (basename(path).startsWith("rollout-")) {
+            // Empty or half-written. Files of other formats can be here too.
+            throw new Error("it doesn't start with a session_meta line");
           }
         } catch (error) {
           this.unreadable.set(path, error);

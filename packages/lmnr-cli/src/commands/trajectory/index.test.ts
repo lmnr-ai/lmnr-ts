@@ -308,6 +308,19 @@ describe("trajectory push of an agent's sessions", () => {
     expect(upload).not.toHaveBeenCalled();
   });
 
+  it.each(["", '{"type":"session_me'])(
+    "does not push a session without a subagent that starts with '%s'",
+    async (text) => {
+      const day = "codex/sessions/2026/12/29/rollout-2026-12-29T10-00-00";
+      const parent = write(`${day}-${PARENT}.jsonl`, codexSession(PARENT));
+      const child = write(`${day}-${CHILD}.jsonl`, text);
+      const { trajectories } = await push([parent]);
+      expect(trajectories).toMatchObject([{ path: parent, status: "failed" }]);
+      expect(trajectories[0].error).toContain(child);
+      expect(upload).not.toHaveBeenCalled();
+    },
+  );
+
   it("minds an unreadable file of its own thread only as its history", async () => {
     const day = "codex/sessions/2026/12/29/rollout-2026-12-29T10-00-00";
     const revert = CHILD.replace("01a2", "ffff");
