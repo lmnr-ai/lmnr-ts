@@ -1,10 +1,9 @@
 # Signals (`signal`)
 
-- **A signal's firing config is THREE independent flags, not one nested blob**:
+- **A signal's firing config is TWO independent flags, not one nested blob**:
   `--trigger` (WHEN it's evaluated: `root-span-finished` | `span-name`, with
-  `--span-name` repeatable for the second), `--filter` (WHETHER it runs,
-  repeatable JSON, ANDed) and `--mode` (`batch` | `realtime`). They map to the
-  API's `trigger` / `filters` / `mode`. `--trigger` is a KIND, never a column
+  `--span-name` repeatable for the second) and `--filter` (WHETHER it runs,
+  repeatable JSON, ANDed). They map to the API's `trigger` / `filters`. `--trigger` is a KIND, never a column
   list. Omitted on create → `root-span-finished`; there is no "no trigger" flag.
 - **`--filter` stays `{column, operator, value}` JSON — do NOT turn it into a
   `"col op value"` DSL.** Filters are meant to be versatile and extensible: new
@@ -25,8 +24,18 @@
   `--filter` deliberately does not validate the column, so a bad one reaches the
   server and its 400 names the supported ones (shown verbatim via
   `handleErrorMessage`).
-- `signal update` is a PARTIAL patch, and the three firing flags are independent —
-  changing `--mode` leaves the trigger and filters alone. Omitted flags leave
+- **`--mode batch|realtime` is deprecated**: hidden from help, warned about on
+  stderr and never sent. Servers dropped the setting and no longer return `mode`,
+  so don't read `signal.mode`: a missing table cell crashes `renderTable` when the
+  table is wider than the terminal. An `update` with only `--mode` prints the
+  signal unchanged and exits 0, so older scripts don't fail.
+- **`--schema` takes `{"fields": {...}}`, or a JSON Schema (`{"properties": ...}`)
+  for older scripts and servers.** `fields` goes through as is; the server owns
+  its rules. Servers older than `fields` return only a JSON Schema
+  (`structuredOutput`, `structuredOutputSchema` on versions), which
+  `describeFields` falls back to.
+- `signal update` is a PARTIAL patch, and the two firing flags are independent.
+  Omitted flags leave
   stored values alone. `--no-sampling` sends `sampleRate: null` (clears the
   stored rate; evaluate every matching trace). `--no-filters` sends `filters: []`.
   An empty patch is an error listing the valid flags, never a silent no-op.

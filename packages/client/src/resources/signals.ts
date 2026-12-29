@@ -1,9 +1,9 @@
 import {
   type Signal,
   type SignalBackfillResult,
+  type SignalFields,
   type SignalFilter,
   type SignalMode,
-  type SignalStructuredOutput,
   type SignalTrigger,
   type SignalVersion,
 } from "@lmnr-ai/types";
@@ -13,7 +13,13 @@ import { BaseResource, type LaminarAuth } from ".";
 export interface CreateSignalOptions {
   name: string;
   prompt: string;
-  structuredOutput: SignalStructuredOutput;
+  /** The payload fields, keyed by name. Send this or `structuredOutput`. */
+  fields?: SignalFields;
+  /**
+   * Deprecated: a JSON Schema (`{"properties": …}`) the server converts to
+   * fields. Only for schemas written before `fields`.
+   */
+  structuredOutput?: Record<string, unknown>;
   /** Omit for no sampling. */
   sampleRate?: number;
   disabled?: boolean;
@@ -21,7 +27,7 @@ export interface CreateSignalOptions {
   trigger?: SignalTrigger;
   /** Omit for the default (>1000 tokens); `[]` runs on every firing trace. */
   filters?: SignalFilter[];
-  /** Defaults to `"realtime"`. */
+  /** Deprecated: servers ignore it. */
   mode?: SignalMode;
   /**
    * Workspace LLM profile id (discover via `llmProfiles.list()`). Required
@@ -43,11 +49,15 @@ export interface UpdateSignalOptions {
   /** Must stay unique within the project; the id, events, and alerts are kept. */
   name?: string;
   prompt?: string;
-  structuredOutput?: SignalStructuredOutput;
+  /** Replaces every field. Send this or `structuredOutput`. */
+  fields?: SignalFields;
+  /** Deprecated: a JSON Schema the server converts to fields. */
+  structuredOutput?: Record<string, unknown>;
   sampleRate?: number | null;
   disabled?: boolean;
   trigger?: SignalTrigger;
   filters?: SignalFilter[];
+  /** Deprecated: servers ignore it. */
   mode?: SignalMode;
   llmProfileId?: string;
   model?: string;

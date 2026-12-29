@@ -1,6 +1,7 @@
 import type { LaminarClient } from "@lmnr-ai/client";
 import type {
   Signal,
+  SignalFields,
   SignalFilter,
   SignalTrigger,
   SignalVersion,
@@ -12,9 +13,8 @@ import { outputJson } from "../../utils/output";
 import { renderTable } from "../../utils/table";
 import {
   parseFilter,
-  parseMode,
   parseSampleRate,
-  parseStructuredOutput,
+  parseSchema,
   parseTrigger,
   validateName,
   validatePrompt,
@@ -28,6 +28,7 @@ type SignalCreateOpts = GlobalOpts & {
   trigger?: string;
   spanName?: string[];
   filter?: string[];
+  /** Deprecated and ignored; see `warnModeDeprecated`. */
   mode?: string;
   sampleRate?: string;
   disabled?: boolean;
@@ -46,6 +47,7 @@ type SignalUpdateOpts = GlobalOpts & {
   filter?: string[];
   /** commander's `--no-filters` sets this false; clears all filters. */
   filters?: boolean;
+  /** Deprecated and ignored; see `warnModeDeprecated`. */
   mode?: string;
   sampleRate?: string;
   /** `--no-sampling` clears the stored rate. */
@@ -54,6 +56,18 @@ type SignalUpdateOpts = GlobalOpts & {
   /** commander's `--no-disabled` → `disabled: false`, i.e. re-enable. */
   llmProfileId?: string;
   model?: string;
+};
+
+/**
+ * `--mode batch|realtime` is accepted so older scripts keep running, but never
+ * sent: servers no longer have the setting. A logger warning goes to stderr, so
+ * `--json` output stays parseable.
+ */
+const warnModeDeprecated = (opts: { mode?: string }): void => {
+  if (opts.mode === undefined) return;
+  logger.warn(
+    "`--mode` is deprecated and ignored. It will be removed in a future release.",
+  );
 };
 
 /** In the same words `--trigger` accepts, so output can be fed back in. */
@@ -68,16 +82,37 @@ export const describeFilters = (filters: SignalFilter[]): string =>
     ? "none"
     : filters.map((f) => JSON.stringify(f)).join(" AND ");
 
+/**
+ * Field names, each with the answers it explains: `frustrated (explains true), sev`.
+ * Servers older than `fields` return only `legacySchema`, a JSON Schema.
+ */
+export const describeFields = (
+  fields: SignalFields | undefined,
+  legacySchema?: Record<string, unknown>,
+): string =>
+  Object.entries(
+    fields ?? (legacySchema?.properties as SignalFields | undefined) ?? {},
+  )
+    .map(([name, field]) => {
+      const options: Array<{ value?: unknown; explain?: boolean }> =
+        "options" in field && field.options ? field.options : [];
+      const explained = options
+        .map((o, i) => ({ ...o, label: o.value ?? i }))
+        .filter((o) => o.explain)
+        .map((o) => String(o.label));
+      return explained.length
+        ? `${name} (explains ${explained.join(", ")})`
+        : name;
+    })
+    .join(", ");
+
 const printSignal = (signal: Signal): void => {
   logger.info(`${signal.name} (${signal.id})`);
   logger.info(`  prompt:       ${signal.prompt}`);
-  const fields = Object.keys(signal.structuredOutput?.properties ?? {}).join(
-    ", ",
-  );
+  const fields = describeFields(signal.fields, signal.structuredOutput);
   logger.info(`  fields:       ${fields}`);
   logger.info(`  trigger:      ${describeTrigger(signal.trigger)}`);
   logger.info(`  filters:      ${describeFilters(signal.filters)}`);
-  logger.info(`  mode:         ${signal.mode}`);
   logger.info(`  sample rate:  ${signal.sampleRate ?? "none"}`);
   logger.info(`  status:       ${signal.disabled ? "disabled" : "active"}`);
   // `env` = the server routes the signal through its process-level LLM_PROVIDER
@@ -146,13 +181,9 @@ export const handleSignalList = async (
     s.sampleRate === null ? "-" : `${s.sampleRate}%`,
     describeTrigger(s.trigger),
     String(s.filters.length),
-    s.mode,
   ]);
   logger.info(
-    renderTable(
-      ["ID", "Name", "Status", "Sample", "Trigger", "Filters", "Mode"],
-      rows,
-    ),
+    renderTable(["ID", "Name", "Status", "Sample", "Trigger", "Filters"], rows),
   );
 };
 
@@ -173,9 +204,10 @@ export const handleSignalGet = async (
 const printVersion = (entry: SignalVersion): void => {
   logger.info(`v${entry.version}  ${entry.createdAt}`);
   logger.info(`  prompt:  ${entry.definition?.prompt ?? ""}`);
-  const fields = Object.keys(
-    entry.definition?.structuredOutputSchema?.properties ?? {},
-  ).join(", ");
+  const fields = describeFields(
+    entry.definition?.fields,
+    entry.definition?.structuredOutputSchema,
+  );
   logger.info(`  fields:  ${fields}`);
 };
 
@@ -212,21 +244,21 @@ export const handleSignalCreate = async (
   name: string,
   opts: SignalCreateOpts,
 ): Promise<void> => {
+  warnModeDeprecated(opts);
   const validatedName = validateName(name);
   const prompt = validatePrompt(opts.prompt);
-  const structuredOutput = parseStructuredOutput(opts.schema);
+  const payload = parseSchema(opts.schema);
   // undefined → the server applies its default (root span finished / >1000 tokens).
   const trigger = parseTrigger(opts.trigger, opts.spanName ?? []);
 
   const signal = await client.signals.create({
     name: validatedName,
     prompt,
-    structuredOutput,
+    ...payload,
     ...(trigger !== undefined ? { trigger } : {}),
     ...(opts.filter !== undefined
       ? { filters: opts.filter.map(parseFilter) }
       : {}),
-    ...(opts.mode !== undefined ? { mode: parseMode(opts.mode) } : {}),
     ...(opts.sampleRate !== undefined
       ? { sampleRate: parseSampleRate(opts.sampleRate) }
       : {}),
@@ -257,6 +289,7 @@ export const handleSignalUpdate = async (
   ref: string,
   opts: SignalUpdateOpts,
 ): Promise<void> => {
+  warnModeDeprecated(opts);
   if (opts.sampleRate !== undefined && opts.sampling === false) {
     throw new Error("--sample-rate cannot be combined with --no-sampling");
   }
@@ -271,9 +304,7 @@ export const handleSignalUpdate = async (
     ...(opts.prompt !== undefined
       ? { prompt: validatePrompt(opts.prompt) }
       : {}),
-    ...(opts.schema !== undefined
-      ? { structuredOutput: parseStructuredOutput(opts.schema) }
-      : {}),
+    ...(opts.schema !== undefined ? parseSchema(opts.schema) : {}),
     ...(opts.sampleRate !== undefined
       ? { sampleRate: parseSampleRate(opts.sampleRate) }
       : {}),
@@ -285,7 +316,6 @@ export const handleSignalUpdate = async (
       ? { filters: opts.filter.map(parseFilter) }
       : {}),
     ...(opts.filters === false ? { filters: [] } : {}),
-    ...(opts.mode !== undefined ? { mode: parseMode(opts.mode) } : {}),
     // Absent = leave stored route; a half pair is rejected server-side. There
     // is no wire shape for clearing the route back to env.
     ...(opts.llmProfileId !== undefined
@@ -295,9 +325,11 @@ export const handleSignalUpdate = async (
   };
 
   if (Object.keys(patch).length === 0) {
+    // Scripts that set only the retired mode must not start failing.
+    if (opts.mode !== undefined) return handleSignalGet(client, ref, opts);
     throw new Error(
       "Nothing to update. Pass at least one of --name, --prompt, --schema, " +
-        "--trigger, --filter, --no-filters, --mode, --sample-rate, --no-sampling, " +
+        "--trigger, --filter, --no-filters, --sample-rate, --no-sampling, " +
         "--disabled, --no-disabled, --llm-profile-id, --model.",
     );
   }
