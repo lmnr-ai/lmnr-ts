@@ -15,7 +15,6 @@ export const loadSignals = async (path: string): Promise<InlineSignal[]> => {
   } catch (error) {
     throw new Error(
       `Could not read signals from ${path}: ${errorMessage(error)}`,
-      { cause: error },
     );
   }
   const list =
