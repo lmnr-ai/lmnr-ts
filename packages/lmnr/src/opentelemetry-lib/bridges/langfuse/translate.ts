@@ -132,6 +132,30 @@ const nestedNumber = (
   return undefined;
 };
 
+/** Anthropic's own cache fields: not included in `input`, but not `input_*`. */
+const ANTHROPIC_CACHE_KEYS = [
+  "cache_read_input_tokens",
+  "cache_creation_input_tokens",
+];
+
+const isInputDetail = (key: string): boolean =>
+  (key.startsWith("input_") && key !== "input_tokens") ||
+  ANTHROPIC_CACHE_KEYS.includes(key);
+
+const isOutputDetail = (key: string): boolean =>
+  key.startsWith("output_") && key !== "output_tokens";
+
+/** `input` / `output` with the matching details, which Langfuse keeps apart. */
+const withDetails = (
+  obj: Json,
+  base: "input" | "output",
+): number | undefined => {
+  const value = asNumber(obj[base]);
+  if (value === undefined) return undefined;
+  const isDetail = base === "input" ? isInputDetail : isOutputDetail;
+  return value + (sumMatching(obj, isDetail) ?? 0);
+};
+
 /**
  * Token counts from `langfuse.observation.usage_details`.
  *
@@ -140,7 +164,8 @@ const nestedNumber = (
  * `prompt_tokens` and reports it as `input_<key>` (`input_cached_tokens`),
  * `@langfuse/langchain` does the same (`input_cache_read`,
  * `output_reasoning`). Laminar's backend wants the totals (it subtracts cache
- * tokens itself), so every `input_*` / `output_*` key is added back. The
+ * tokens itself), so every `input_*` / `output_*` key is added back, and so are
+ * Anthropic's cache fields, which users pass under their original names. The
  * OpenAI-style shapes (`prompt_tokens`, `input_tokens`, ...) are already
  * totals and are taken as they are.
  */
@@ -151,26 +176,17 @@ export const usageAttributes = (
   if (!isObject(usage)) return {};
   const out: Record<string, AttributeValue> = {};
 
-  const isDetailOf = (prefix: "input" | "output") => (key: string) =>
-    key.startsWith(`${prefix}_`) && key !== `${prefix}_tokens`;
-
-  let input = asNumber(usage.input);
-  if (input !== undefined) {
-    input += sumMatching(usage, isDetailOf("input")) ?? 0;
-  } else {
-    input = firstNumber(usage, "prompt_tokens", "input_tokens", "promptTokens");
-  }
-  let output = asNumber(usage.output);
-  if (output !== undefined) {
-    output += sumMatching(usage, isDetailOf("output")) ?? 0;
-  } else {
-    output = firstNumber(
+  const input =
+    withDetails(usage, "input") ??
+    firstNumber(usage, "prompt_tokens", "input_tokens", "promptTokens");
+  const output =
+    withDetails(usage, "output") ??
+    firstNumber(
       usage,
       "completion_tokens",
       "output_tokens",
       "completionTokens",
     );
-  }
   const total =
     firstNumber(usage, "total", "total_tokens", "totalTokens") ??
     (input !== undefined || output !== undefined
@@ -214,15 +230,18 @@ export const usageAttributes = (
   return out;
 };
 
-/** Costs from `langfuse.observation.cost_details`, only when present. */
+/**
+ * Costs from `langfuse.observation.cost_details`, only when present. Like the
+ * usage, `input` / `output` come without the cost of their details.
+ */
 export const costAttributes = (
   costRaw: unknown,
 ): Record<string, AttributeValue> => {
   const cost = parseJson(costRaw);
   if (!isObject(cost)) return {};
   const out: Record<string, AttributeValue> = {};
-  const input = asNumber(cost.input);
-  const output = asNumber(cost.output);
+  const input = withDetails(cost, "input");
+  const output = withDetails(cost, "output");
   const total =
     asNumber(cost.total) ??
     (input !== undefined || output !== undefined

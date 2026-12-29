@@ -95,6 +95,24 @@ void describe("Langfuse bridge translation", () => {
     );
   });
 
+  void it("adds Anthropic's cache fields to the input total", () => {
+    assert.deepStrictEqual(
+      usageAttributes({
+        input: 50,
+        output: 100,
+        cache_read_input_tokens: 10000,
+        cache_creation_input_tokens: 2000,
+      }),
+      {
+        "gen_ai.usage.input_tokens": 12050,
+        "gen_ai.usage.output_tokens": 100,
+        "llm.usage.total_tokens": 12150,
+        "gen_ai.usage.cache_read.input_tokens": 10000,
+        "gen_ai.usage.cache_write.input_tokens": 2000,
+      },
+    );
+  });
+
   void it("takes OpenAI-style usage shapes as totals", () => {
     assert.deepStrictEqual(
       usageAttributes({
@@ -128,6 +146,31 @@ void describe("Langfuse bridge translation", () => {
       "gen_ai.usage.output_cost": 2,
       "gen_ai.usage.cost": 3,
     });
+  });
+
+  void it("adds input and output details to the costs", () => {
+    assert.deepStrictEqual(
+      costAttributes({ input: 1, output: 1, cache_read_input_tokens: 0.5 }),
+      {
+        "gen_ai.usage.input_cost": 1.5,
+        "gen_ai.usage.output_cost": 1,
+        "gen_ai.usage.cost": 2.5,
+      },
+    );
+    assert.deepStrictEqual(
+      costAttributes({
+        input: 1,
+        output: 1,
+        input_cached_tokens: 0.5,
+        output_reasoning_tokens: 0.25,
+        total: 2.75,
+      }),
+      {
+        "gen_ai.usage.input_cost": 1.5,
+        "gen_ai.usage.output_cost": 1.25,
+        "gen_ai.usage.cost": 2.75,
+      },
+    );
   });
 
   void it("maps model parameters to gen_ai.request.* attributes", () => {
