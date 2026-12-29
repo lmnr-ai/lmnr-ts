@@ -223,6 +223,10 @@ const rolloutIdOf = (path: string): string | undefined => {
   return ids[ids.length - 1];
 };
 
+/** The threads a fork comes from: copied history can be a fork's too. */
+const forkedFrom = (text: string): string[] =>
+  [...text.matchAll(/"forked_from_id":\s*"([^"]+)"/g)].map(([, id]) => id);
+
 interface IndexedRollout {
   path: string;
   rolloutId?: string;
@@ -270,12 +274,14 @@ export class CodexRollouts {
     rollouts: CodexRollout[],
     infos: CodexRolloutInfo[],
   ): void {
-    // A session always has the ids of its own threads, so for another file of
-    // one of those only `baseRolloutId` says that it is needed.
+    // A session always has the ids of its own threads and of those it was forked
+    // from, so for a file of one only `baseRolloutId` says that it is needed.
     const ownThreads = new Set(
-      infos
-        .filter((info, i) => i === 0 || !info.parentThreadId)
-        .map((info) => info.threadId),
+      infos.flatMap((info, i) =>
+        i === 0 || !info.parentThreadId
+          ? [info.threadId, ...forkedFrom(rollouts[i].text)]
+          : [],
+      ),
     );
     for (const [other, error] of this.unreadable) {
       if (other === path) {

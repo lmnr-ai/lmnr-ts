@@ -352,6 +352,30 @@ describe("trajectory push of an agent's sessions", () => {
     expect(trajectories[0].error).toContain(broken);
   });
 
+  it("pushes a fork that has its history without the thread it is of", async () => {
+    const day = "codex/sessions/2026/12/29/rollout-2026-12-29T10-00-00";
+    const revert = CHILD.replace("01a2", "ffff");
+    write(`${day}-${CHILD}.jsonl.zst`, "broken");
+    write(`${day}-${CHILD}-${revert}.jsonl.zst`, "broken");
+    const forked_from_id = CHILD;
+    const fork = write(
+      `${day}-${PARENT}.jsonl`,
+      codexSession(PARENT, { forked_from_id }),
+    );
+    expect((await push([fork])).trajectories).toMatchObject([
+      { status: "imported" },
+    ]);
+    // One that only says where its history is does need it.
+    const history_base = { thread_id: CHILD };
+    write(
+      `${day}-${PARENT}.jsonl`,
+      codexSession(PARENT, { forked_from_id, history_base }),
+    );
+    expect((await push([fork])).trajectories).toMatchObject([
+      { status: "failed" },
+    ]);
+  });
+
   it("asks first, so without a terminal it needs --yes", async () => {
     write("claude/projects/p/s1.jsonl", claudeSession("s1", 2));
     const pushed = push([], { from: "claude-code" });
