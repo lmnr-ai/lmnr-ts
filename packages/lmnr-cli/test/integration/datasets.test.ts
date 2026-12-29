@@ -194,7 +194,7 @@ describe("datasets CLI integration — with mock server", () => {
 
         if (
           req.method === "GET" &&
-          req.url?.startsWith("/v1/cli/datasets/datapoints")
+          req.url?.startsWith("/v1/datasets/datapoints")
         ) {
           res.writeHead(200);
           res.end(
@@ -205,13 +205,13 @@ describe("datasets CLI integration — with mock server", () => {
           );
         } else if (
           req.method === "GET" &&
-          req.url?.startsWith("/v1/cli/datasets")
+          req.url?.startsWith("/v1/datasets")
         ) {
           res.writeHead(200);
           res.end(JSON.stringify(mockDatasets));
         } else if (
           req.method === "POST" &&
-          req.url?.startsWith("/v1/cli/datasets/datapoints")
+          req.url?.startsWith("/v1/datasets/datapoints")
         ) {
           res.writeHead(201);
           res.end(JSON.stringify({ datasetId: "ds-new-001" }));

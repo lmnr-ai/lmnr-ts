@@ -1,6 +1,6 @@
 /**
- * Shared contract for `GET /v1/sql/schema` (and its `/v1/cli` twin) — the
- * logical tables, columns, and enums the SQL engine exposes.
+ * Shared contract for `GET /v1/sql/schema` — the logical tables, columns, and
+ * enums the SQL engine exposes.
  *
  * The server serializes this straight from app-server's
  * `query_engine::schema` consts, which also render the MCP `query_laminar_sql`

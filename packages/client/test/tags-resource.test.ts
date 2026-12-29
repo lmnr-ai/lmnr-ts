@@ -29,7 +29,7 @@ void describe("Tags Resource Tests", () => {
     });
   });
 
-  void it("userToken auth → POST /v1/cli/tag with project header", async () => {
+  void it("userToken auth → POST /v1/tag with project header", async () => {
     const mockFetch = mock.fn(() => ({ ok: true, json: () => ({}) }));
     global.fetch = mockFetch as any;
 
@@ -43,7 +43,7 @@ void describe("Tags Resource Tests", () => {
     const call = mockFetch.mock.calls[0];
     assert.strictEqual(
       (call.arguments as any)[0],
-      "https://api.test.com:443/v1/cli/tag",
+      "https://api.test.com:443/v1/tag",
     );
     const requestOptions = (call.arguments as any)[1] as RequestInit;
     const headers = requestOptions.headers as Record<string, string>;

@@ -44,7 +44,7 @@ export type ProjectKeyProbe =
  * `x-lmnr-project-id` header (these routes are project discovery, pre-selection).
  *
  * Discovery exception: this resource always hits `/v1/cli/projects` with the
- * bare bearer and overrides `BaseResource.headers()`/`apiPrefix`, so it works
+ * bare bearer instead of `BaseResource.headers()`, so it works
  * even when constructed with a `userToken` auth that has no real project id yet.
  */
 export class CliResource extends BaseResource {

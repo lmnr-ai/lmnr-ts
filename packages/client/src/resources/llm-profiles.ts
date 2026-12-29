@@ -40,8 +40,7 @@ export interface UpdateLlmProfileOptions {
 }
 
 /**
- * Workspace LLM profile CRUD over the CLI user-token surface
- * (`/v1/cli/llm-profiles`). Validation is entirely server-side; error messages
+ * Workspace LLM profile CRUD (`/v1/llm-profiles`). Validation is entirely server-side; error messages
  * come back user-ready. Self-hosted only: on Laminar Cloud every route 404s
  * with `{error: "LLM profiles are not available on this deployment"}`.
  */

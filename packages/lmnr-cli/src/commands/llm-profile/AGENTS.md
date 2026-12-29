@@ -2,8 +2,8 @@
 
 - Full CRUD (`list` / `get <id>` / `create <name>` / `update <id>` /
   `delete <id>`, group aliased to `llm-profiles`), backed by
-  `/v1/cli/llm-profiles[/{id}]` (`api::v1::cli::llm_profiles`,
-  `CliProjectAuth`; shares `llm/profiles/service.rs` with the frontend routes).
+  `/v1/llm-profiles[/{id}]` (`api::v1::llm_profiles`,
+  shares `llm/profiles/service.rs` with the frontend routes).
   Profiles are addressed by UUID everywhere; `list` prints the `ID` column that
   feeds `signal create --llm-profile-id <id> --model <name>` and the other
   subcommands.

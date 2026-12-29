@@ -110,22 +110,22 @@ describe("signal update CLI integration — with mock server", () => {
 
         if (
           req.method === "GET" &&
-          /^\/v1\/cli\/signals(\?|$)/.test(req.url ?? "")
+          /^\/v1\/signals(\?|$)/.test(req.url ?? "")
         ) {
           res.writeHead(200);
           res.end(JSON.stringify({ signals: [signal("Refund requests")] }));
         } else if (
           req.method === "GET" &&
-          req.url === `/v1/cli/signals/${SIGNAL_ID}`
+          req.url === `/v1/signals/${SIGNAL_ID}`
         ) {
           res.writeHead(200);
           res.end(JSON.stringify(signal("Refund requests")));
-        } else if (req.method === "POST" && req.url === "/v1/cli/signals") {
+        } else if (req.method === "POST" && req.url === "/v1/signals") {
           res.writeHead(201);
           res.end(JSON.stringify(signal("Refund requests")));
         } else if (
           req.method === "PATCH" &&
-          req.url === `/v1/cli/signals/${SIGNAL_ID}`
+          req.url === `/v1/signals/${SIGNAL_ID}`
         ) {
           const patch = JSON.parse(body) as { name?: string };
           if (patch.name === "Taken") {
@@ -141,7 +141,7 @@ describe("signal update CLI integration — with mock server", () => {
           res.end(JSON.stringify(signal(patch.name ?? "Refund requests")));
         } else if (
           req.method === "POST" &&
-          req.url === `/v1/cli/signals/${SIGNAL_ID}/backfill`
+          req.url === `/v1/signals/${SIGNAL_ID}/backfill`
         ) {
           const { traceIds } = JSON.parse(body) as { traceIds: string[] };
           res.writeHead(200);
@@ -190,7 +190,7 @@ describe("signal update CLI integration — with mock server", () => {
     expect(exitCode).toBe(0);
     expect(JSON.parse(stdout.trim()).name).toBe("Refund asks");
     const patch = requests.find((r) => r.method === "PATCH");
-    expect(patch?.url).toBe(`/v1/cli/signals/${SIGNAL_ID}`);
+    expect(patch?.url).toBe(`/v1/signals/${SIGNAL_ID}`);
     expect(JSON.parse(patch?.body ?? "{}")).toEqual({ name: "Refund asks" });
   });
 
@@ -290,7 +290,7 @@ describe("signal update CLI integration — with mock server", () => {
       totalTraces: 2,
     });
     const post = requests.find((r) => r.method === "POST");
-    expect(post?.url).toBe(`/v1/cli/signals/${SIGNAL_ID}/backfill`);
+    expect(post?.url).toBe(`/v1/signals/${SIGNAL_ID}/backfill`);
     expect(JSON.parse(post?.body ?? "{}")).toEqual({
       traceIds: [TRACE_A, TRACE_B],
     });

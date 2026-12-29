@@ -105,7 +105,7 @@ void describe("EvalDatasetsResource", () => {
     });
 
     const calls = mockFetch.mock.calls.map((c) => c.arguments as any);
-    const versionUrl = `${BASE}/v1/cli/eval-datasets/acme/support/tasks/acme/refund.v2/versions/${HASH}`;
+    const versionUrl = `${BASE}/v1/eval-datasets/acme/support/tasks/acme/refund.v2/versions/${HASH}`;
     assert.strictEqual(calls[0][0], versionUrl);
     assert.strictEqual(calls[0][1].method, "PUT");
     assert.strictEqual(calls[0][1].headers["x-lmnr-project-id"], "proj-1");

@@ -57,7 +57,7 @@ export type SessionBlockContent =
   | CommandBlockContent;
 
 /**
- * One block in a debugger session (from `GET /v1/cli/rollouts/{sessionId}/blocks`).
+ * One block in a debugger session (from `GET /v1/rollouts/{sessionId}/blocks`).
  * `content` is loose (`Record<string, unknown>`) since `type` is open-ended;
  * narrow it with the `*BlockContent` interfaces above once `type` is known.
  */

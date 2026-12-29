@@ -42,10 +42,10 @@ export class LaminarClient {
     baseUrl?: string;
     port?: number;
     /**
-     * Unified auth. A discriminated union that drives both the URL prefix and
-     * the request headers:
-     *  - `{ type: "apiKey", key }`               → project key, `/v1/*`.
-     *  - `{ type: "userToken", token, projectId }` → user JWT, `/v1/cli/*` with
+     * Unified auth. A discriminated union that drives the request
+     * headers. Both types call `/v1/*`:
+     *  - `{ type: "apiKey", key }`               → project key.
+     *  - `{ type: "userToken", token, projectId }` → user JWT, with
      *    `x-lmnr-project-id`.
      * When omitted, the legacy `projectApiKey` / `cliUserProjectId` fields (or
      * `LMNR_PROJECT_API_KEY`) are normalized into this union.
@@ -59,7 +59,7 @@ export class LaminarClient {
     /**
      * @deprecated Pass `auth: { type: "userToken", token, projectId }` instead.
      * Kept for backward compatibility: when set, the legacy `projectApiKey` is
-     * treated as a user JWT and routes to `/v1/cli/*` with this project id.
+     * treated as a user JWT and sent with this project id.
      */
     cliUserProjectId?: string;
   } = {}) {

@@ -39,7 +39,7 @@ void describe("SignalsResource.backfill", () => {
     });
   });
 
-  void it("uses the /v1/cli prefix with a user token", async () => {
+  void it("uses the /v1 prefix with a user token", async () => {
     const mockFetch = mock.fn(() => ({ ok: true, json: () => ({}) }));
     global.fetch = mockFetch as any;
 
@@ -52,7 +52,7 @@ void describe("SignalsResource.backfill", () => {
 
     assert.strictEqual(
       (mockFetch.mock.calls[0] as any).arguments[0],
-      `https://api.test.com:443/v1/cli/signals/${SIGNAL_ID}/backfill`,
+      `https://api.test.com:443/v1/signals/${SIGNAL_ID}/backfill`,
     );
   });
 

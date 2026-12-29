@@ -75,7 +75,7 @@ describe("sql CLI integration — with mock server", () => {
       req.on("end", () => {
         res.setHeader("Content-Type", "application/json");
 
-        if (req.method === "POST" && req.url?.startsWith("/v1/cli/sql/query")) {
+        if (req.method === "POST" && req.url?.startsWith("/v1/sql/query")) {
           res.writeHead(200);
           res.end(JSON.stringify({ data: mockRows }));
         } else {

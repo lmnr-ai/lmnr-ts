@@ -1,5 +1,5 @@
 /**
- * Workspace LLM profile wire shapes (`/v1/cli/llm-profiles`, mirrored from
+ * Workspace LLM profile wire shapes (`/v1/llm-profiles`, mirrored from
  * app-server's `LlmProfileResponse`). Self-hosted only; on Laminar Cloud every
  * route 404s with `{error: "LLM profiles are not available on this deployment"}`.
  */

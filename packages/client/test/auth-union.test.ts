@@ -37,7 +37,7 @@ void describe("LaminarClient unified auth", () => {
     assert.strictEqual(calls[0].headers["x-lmnr-project-id"], undefined);
   });
 
-  void it("userToken auth → /v1/cli prefix + x-lmnr-project-id header", async () => {
+  void it("userToken auth → /v1 prefix + x-lmnr-project-id header", async () => {
     const calls = captureFetch();
     const client = new LaminarClient({
       baseUrl: "https://api.test.com",
@@ -46,10 +46,7 @@ void describe("LaminarClient unified auth", () => {
 
     await client.sql.query("SELECT 1");
 
-    assert.strictEqual(
-      calls[0].url,
-      "https://api.test.com:443/v1/cli/sql/query",
-    );
+    assert.strictEqual(calls[0].url, "https://api.test.com:443/v1/sql/query");
     assert.strictEqual(calls[0].headers.Authorization, "Bearer jwt-abc");
     assert.strictEqual(calls[0].headers["x-lmnr-project-id"], "proj-9");
   });
@@ -78,10 +75,7 @@ void describe("LaminarClient unified auth", () => {
 
     await client.sql.query("SELECT 1");
 
-    assert.strictEqual(
-      calls[0].url,
-      "https://api.test.com:443/v1/cli/sql/query",
-    );
+    assert.strictEqual(calls[0].url, "https://api.test.com:443/v1/sql/query");
     assert.strictEqual(calls[0].headers.Authorization, "Bearer user-jwt");
     assert.strictEqual(calls[0].headers["x-lmnr-project-id"], "proj-legacy");
   });
