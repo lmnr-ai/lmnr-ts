@@ -20,6 +20,7 @@ import {
   readCodexRolloutInfo,
   type SessionFormat,
 } from "@lmnr-ai/agent-sessions";
+import { errorMessage } from "@lmnr-ai/types";
 
 import { invalidTrajectorySource } from "../../errors";
 
@@ -227,6 +228,7 @@ interface IndexedRollout {
 /** Finds the rollouts another one refers to, which can be of any day. */
 export class CodexRollouts {
   private readonly indexes = new Map<string, IndexedRollout[]>();
+  private readonly unreadable = new Map<string, unknown>();
 
   read(path: string): CodexRollout & { related: CodexRollout[] } {
     const index = this.index(sessionsRoot(path));
@@ -245,24 +247,47 @@ export class CodexRollouts {
         }
       }
     }
-    return {
-      text: readText(path),
-      rolloutId: rolloutIdOf(path),
-      related: [...related].map((rollout) => ({
-        text: readText(rollout.path),
-        rolloutId: rollout.rolloutId,
-      })),
-    };
+    const rollout = { text: readText(path), rolloutId: rolloutIdOf(path) };
+    const others = [...related].map((other) => ({
+      text: readText(other.path),
+      rolloutId: other.rolloutId,
+    }));
+    this.checkReadable(path, [rollout, ...others]);
+    return { ...rollout, related: others };
+  }
+
+  /**
+   * A stored turn never changes, so one that lacks a subagent or its history
+   * must not be pushed. A rollout names the ones it goes with.
+   */
+  private checkReadable(path: string, rollouts: CodexRollout[]): void {
+    for (const [other, error] of this.unreadable) {
+      const id = rolloutIdOf(other);
+      if (other !== path && id && rollouts.some((r) => r.text.includes(id))) {
+        throw new Error(
+          `It refers to ${other}, which can't be read: ${errorMessage(error)}`,
+        );
+      }
+    }
   }
 
   private index(root: string): IndexedRollout[] {
     let index = this.indexes.get(root);
     if (!index) {
-      index = [...walk(root)].flatMap((path) => {
-        const isRollout = CODEX_SUFFIXES.some((s) => path.endsWith(s));
-        const info = isRollout ? codexInfo(path) : undefined;
-        return info ? [{ path, rolloutId: rolloutIdOf(path), info }] : [];
-      });
+      index = [];
+      for (const path of walk(root)) {
+        if (!CODEX_SUFFIXES.some((suffix) => path.endsWith(suffix))) {
+          continue;
+        }
+        try {
+          const info = readCodexRolloutInfo(readHead(path, "line"));
+          if (info) {
+            index.push({ path, rolloutId: rolloutIdOf(path), info });
+          }
+        } catch (error) {
+          this.unreadable.set(path, error);
+        }
+      }
       this.indexes.set(root, index);
     }
     return index;

@@ -289,12 +289,23 @@ describe("trajectory push of an agent's sessions", () => {
   it("reports a session it can't read and pushes the others", async () => {
     const day = "codex/sessions/2026/12/29/rollout-2026-12-29T10-00-00";
     write(`${day}-${PARENT}.jsonl`, codexSession(PARENT));
-    const broken = write(`${day}-${CHILD}.jsonl.zst`, "not compressed");
+    const other = CHILD.replace("01a2", "ffff");
+    const broken = write(`${day}-${other}.jsonl.zst`, "not compressed");
     const { trajectories } = await push([], { from: "codex", yes: true });
     expect(trajectories).toMatchObject([
       { status: "imported" },
       { path: broken, status: "failed" },
     ]);
+  });
+
+  it("does not push a session without a subagent it can't read", async () => {
+    const day = "codex/sessions/2026/12/29/rollout-2026-12-29T10-00-00";
+    const parent = write(`${day}-${PARENT}.jsonl`, codexSession(PARENT));
+    const child = write(`${day}-${CHILD}.jsonl.zst`, "not compressed");
+    const { trajectories } = await push([parent]);
+    expect(trajectories).toMatchObject([{ path: parent, status: "failed" }]);
+    expect(trajectories[0].error).toContain(child);
+    expect(upload).not.toHaveBeenCalled();
   });
 
   it("asks first, so without a terminal it needs --yes", async () => {
